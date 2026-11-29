@@ -26,7 +26,7 @@ toggle:
     pairing_filter_method: any_within_timedelta
     pairing_filter_timedelta_seconds: 7200
 asset: !include asset/MRG.yaml
-smart_missing_data_fields:
+missing_scada_data_fields:
     - YawAngleMin
     - YawAngleMax
 optimize_northing_corrections: true
