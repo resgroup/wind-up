@@ -16,7 +16,7 @@ An analysis is described in three layers:
    per analysis, in order. Every method takes the same facts and analyses, and has its own options.
 
 ```python
-from wind_up import AnalysisSpec, Label, Upgrade, WindFarmFacts, combine, combine_subjects
+from wind_up import AnalysisSpec, Label, Upgrade, WindFarmFacts, combine, combine_placebos, combine_subjects
 from wind_up import NonTurbineMeasurement, Reanalysis
 from wind_up.schema import ColumnSchema
 from wind_up.toggle import ToggleSchedule
@@ -272,7 +272,7 @@ received the upgrade. It is measured as a subject against that timing, with the 
 references as its references, and it stays a reference of the real subjects. Its row of
 `per_turbine` is marked `placebo` and is left out of the analysis's uplift, of `actual_energy`
 and of `combine_subjects`. A placebo that reads far from zero, against its sigma, questions the
-analysis.
+analysis; `combine_placebos` gives the placebo turbines' uplift together.
 
 ## Methods and their output
 
@@ -311,8 +311,10 @@ A figure is NaN when it was not asked for or the method cannot give it; `warning
 
 ## Combining
 
-`wind_up.combine(outputs)` combines several analyses' outputs, and
-`wind_up.combine_subjects(output)` the subjects of one output. Both take
+`wind_up.combine(outputs)` combines several analyses' outputs,
+`wind_up.combine_subjects(output)` the subjects of one output, and
+`wind_up.combine_placebos(output)` its placebo turbines, to check that together they read zero
+within their sigma. All three take
 `combination="net"` (the default) or `"inverse_variance"` and return a `CombinedUplift`.
 
 - `net` weights by energy: the total actual energy over the total energy without the upgrade,

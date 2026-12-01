@@ -264,16 +264,49 @@ def combine_subjects(output: AnalysisOutput, *, combination: str = NET) -> Combi
     if rows is None or rows.empty:
         msg = f"analysis {output.analysis.name!r} has no per-turbine table to combine"
         raise ValueError(msg)
+    return _combined_rows(rows, warnings=list(output.warnings), what="subjects", combination=combination)
+
+
+def combine_placebos(output: AnalysisOutput, *, combination: str = NET) -> CombinedUplift:
+    """Return the combined uplift of ``output``'s placebo turbines on each basis they all report.
+
+    As :func:`combine_subjects`, over the placebo rows of the output's per-turbine table. A
+    combined placebo uplift far from zero, against its sigma, questions the analysis.
+
+    :param combination: from :data:`COMBINATIONS`
+    """
+    rows = None if output.per_turbine is None else placebos_only(output.per_turbine)
+    if rows is None or rows.empty:
+        msg = f"analysis {output.analysis.name!r} has no placebo turbines to combine"
+        raise ValueError(msg)
+    return _combined_rows(rows, warnings=[], what="placebo turbines", combination=combination)
+
+
+def _combined_rows(
+    rows: pd.DataFrame, *, warnings: list[AnalysisWarning], what: str, combination: str
+) -> CombinedUplift:
+    """Return the combined uplift of the rows of a per-turbine table."""
     columns = ["turbine", "actual_energy", "aep_uplift", "aep_sigma", "campaign_uplift", "campaign_sigma"]
     table = rows[columns].reset_index(drop=True)
-    return _combined(table, warnings=list(output.warnings), what="subjects", combination=combination)
+    return _combined(table, warnings=warnings, what=what, combination=combination)
 
 
 def subjects_only(per_turbine: pd.DataFrame) -> pd.DataFrame:
     """Return the rows of a per-turbine table that are not placebo rows; every row without a ``placebo`` column."""
     if "placebo" not in per_turbine.columns:
         return per_turbine
-    return per_turbine[~per_turbine["placebo"].fillna(value=False).astype(bool)]
+    return per_turbine[~_is_placebo(per_turbine)]
+
+
+def placebos_only(per_turbine: pd.DataFrame) -> pd.DataFrame:
+    """Return the placebo rows of a per-turbine table; none without a ``placebo`` column."""
+    if "placebo" not in per_turbine.columns:
+        return per_turbine.iloc[:0]
+    return per_turbine[_is_placebo(per_turbine)]
+
+
+def _is_placebo(per_turbine: pd.DataFrame) -> pd.Series:
+    return per_turbine["placebo"].astype("boolean").fillna(value=False).astype(bool)
 
 
 def _combined(table: pd.DataFrame, *, warnings: list[AnalysisWarning], what: str, combination: str) -> CombinedUplift:
