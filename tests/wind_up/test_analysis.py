@@ -242,14 +242,17 @@ def test_placebo_rows_are_left_out_of_the_subjects_combination_and_energy() -> N
 
 
 def test_combine_placebos_combines_the_placebo_rows_alone() -> None:
+    raised = AnalysisWarning(severity="medium", step=10, turbine="T9", message="placebo short of records")
     subjects = _subjects(campaign_uplift=[0.10, 0.02], campaign_sigma=[0.02, 0.01]).assign(placebo=False)
     placebos = _subjects(campaign_uplift=[0.004, -0.002], campaign_sigma=[0.004, 0.004]).assign(placebo=True)
-    output = _group(pd.concat([subjects, placebos.assign(turbine=["T8", "T9"])], ignore_index=True))
+    per_turbine = pd.concat([subjects, placebos.assign(turbine=["T8", "T9"])], ignore_index=True)
+    output = _group(per_turbine, warnings=(raised,))
     combined = combine_placebos(output, combination=INVERSE_VARIANCE)
     assert combined.outputs["turbine"].tolist() == ["T8", "T9"]
     assert combined.campaign_uplift == pytest.approx(0.001)
     assert combined.campaign_sigma_correlated == pytest.approx(0.004)
     assert combined.campaign_sigma_independent == pytest.approx(0.004 / math.sqrt(2))
+    assert combined.warnings[0] == raised
     assert "placebo turbines' errors" in combined.warnings[-1].message
 
 

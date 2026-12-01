@@ -265,10 +265,12 @@ def _pair_nadir(
     if nadir_offset is None:
         return None
     logger.info(
-        "wake of %s on %s: nadir %.1f deg from the bearing (%d rows)",
+        "wake of %s on %s: nadir %.1f deg from the bearing, a correction of %+.1f deg to %s (%d rows)",
         upstream,
         downstream,
         nadir_offset,
+        -nadir_offset,
+        upstream,
         int(rows.sum()),
     )
     return -nadir_offset

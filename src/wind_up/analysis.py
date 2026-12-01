@@ -279,7 +279,7 @@ def combine_placebos(output: AnalysisOutput, *, combination: str = NET) -> Combi
     if rows is None or rows.empty:
         msg = f"analysis {output.analysis.name!r} has no placebo turbines to combine"
         raise ValueError(msg)
-    return _combined_rows(rows, warnings=[], what="placebo turbines", combination=combination)
+    return _combined_rows(rows, warnings=list(output.warnings), what="placebo turbines", combination=combination)
 
 
 def _combined_rows(
