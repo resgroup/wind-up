@@ -1,4 +1,4 @@
-"""Reproduce the published Hill of Towie v0 analyses through the v1 interface with ``v0_binned``.
+"""Reproduce the published Hill of Towie v0 analyses through the v1 interface with ``binned_power_curve``.
 
 The analyses are those of the hill-of-towie-open-source-analysis repo: AeroUp on T13
 (``scripts/uplift_analysis_2025/aero_up.py``) and Dynamic Yaw, collective control and wake steering
@@ -33,11 +33,11 @@ import pandas as pd
 import yaml
 
 from benchmarking.baselines.dump_hot_v0_inputs import STEER_TABLE, STEERING_USED_LABEL
-from benchmarking.baselines.v0_binned import V0BinnedMethod
 from benchmarking.synthetic.sources.hill_of_towie import hill_of_towie_fields
 from wind_up.analysis import AnalysisSpec
 from wind_up.facts import NonTurbineMeasurement, Reanalysis, Upgrade, WindFarmFacts
 from wind_up.labels import Label
+from wind_up.methods.binned_power_curve import BinnedPowerCurveMethod
 from wind_up.schema import ColumnSchema
 
 TIMEBASE = pd.Timedelta(minutes=10)
@@ -117,7 +117,7 @@ def _north_offsets(rows: list) -> list[tuple]:
 
 
 def _run(
-    method: V0BinnedMethod, facts: WindFarmFacts, analyses: list[AnalysisSpec], *, out: Path, config_only: bool
+    method: BinnedPowerCurveMethod, facts: WindFarmFacts, analyses: list[AnalysisSpec], *, out: Path, config_only: bool
 ) -> None:
     for analysis in analyses:
         if config_only:
@@ -177,7 +177,7 @@ def t13(inputs: Path, *, hot_repo: Path, out: Path, config_only: bool) -> None:
             "optimize_northing_corrections",
         )
     }
-    method = V0BinnedMethod(
+    method = BinnedPowerCurveMethod(
         options=options,
         turbine_type=TURBINE_TYPE,
         site_name="Hill of Towie",
@@ -270,14 +270,14 @@ def dy(inputs: Path, *, hot_repo: Path, out: Path, which: set[str], config_only:
             report="aep",
         )
         # 0.7.1 dropped the steering records before preprocessing, so they leave the long-term distribution too.
-        method = V0BinnedMethod(options=options, analysis_label_stage="preprocessing", **common)
+        method = BinnedPowerCurveMethod(options=options, analysis_label_stage="preprocessing", **common)
         _run(method, facts, [cc], out=out, config_only=config_only)
     if "ws" in which:
         order = list(facts.turbine_names)
         for steer in steers.itertuples():
             subjects = [t for t in order if t in (steer.upwind_wtg, steer.downwind_wtg)]
             sector = [steer.first_wdir % 360, steer.last_wdir % 360]
-            method = V0BinnedMethod(options={**options, "ref_wd_filter": sector}, **common)
+            method = BinnedPowerCurveMethod(options={**options, "ref_wd_filter": sector}, **common)
             analyses = [
                 AnalysisSpec(
                     name=f"{steer.upwind_wtg}_{steer.downwind_wtg}_{ref}",

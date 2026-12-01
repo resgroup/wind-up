@@ -1,7 +1,7 @@
 """End-to-end test: a real v0 run on a HoT-derived synthetic constant-Cp dataset.
 
 Downloads the Hill of Towie v2 SCADA (Zenodo) and ERA5 reanalysis (Open-Meteo), injects a
-known constant-Cp uplift, runs the full wind_up pre/post analysis through ``v0_binned``
+known constant-Cp uplift, runs the full wind_up pre/post analysis through ``binned_power_curve``
 behind the harness, and checks the recovered P50 lands near the injected truth. This is the
 sanity that the v0 stack (incl. the source-native -> wind-up-format on-ramp) composes end to end.
 
@@ -58,7 +58,7 @@ def test_v0_recovers_constant_cp_uplift(tmp_path) -> None:  # noqa: ANN001
     )
 
     oracle_row = results.loc[results["method"] == "oracle"].iloc[0]
-    v0_row = results.loc[results["method"] == "v0_binned"].iloc[0]
+    v0_row = results.loc[results["method"] == "binned_power_curve"].iloc[0]
 
     # the harness is wired correctly: the oracle recovers the injected truth exactly
     assert abs(oracle_row["signed_error"]) < 1e-6

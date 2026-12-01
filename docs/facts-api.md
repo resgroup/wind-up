@@ -21,7 +21,7 @@ from wind_up import NonTurbineMeasurement, Reanalysis
 from wind_up.schema import ColumnSchema
 from wind_up.toggle import ToggleSchedule
 from wind_up.operating_state import OperatingStateConfig, StateValidity
-from wind_up.methods import ToggleEnergyRatioMethod
+from wind_up.methods import BinnedPowerCurveMethod, ToggleEnergyRatioMethod
 ```
 
 The declarations (`WindFarmFacts`, `Upgrade`, `Label`, `AnalysisSpec`) are frozen dataclasses that
@@ -284,7 +284,7 @@ warning, and the others are answered.
 | Method | Import | Upgrades | Status |
 |---|---|---|---|
 | Toggle energy ratio | `wind_up.methods.ToggleEnergyRatioMethod` | toggle | In the installed package |
-| Binned power curve (the wind-up 0.x method) | `benchmarking.baselines.v0_binned.V0BinnedMethod` | prepost and toggle | In the repository only; moves to `wind_up.methods` before 1.0 |
+| Binned power curve (the wind-up 0.x method) | `wind_up.methods.BinnedPowerCurveMethod` | prepost and toggle | In the installed package |
 | Power model (the v1 method, [described here](v1/method.md)) | `benchmarking.baselines.power_model.PowerModelMethod` | prepost and toggle | In the repository only; moves to `wind_up.methods` before 1.0. The [YAML campaign run](running-a-campaign.md) uses it |
 
 Not every method reads every part of an analysis. The toggle energy ratio and the binned power

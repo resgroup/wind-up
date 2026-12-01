@@ -50,8 +50,8 @@ from wind_up_v0.constants import OUTPUT_DIR, PROJECTROOT_DIR
 from wind_up_v0.wind_funcs import calc_cp
 
 sys.path.append(str(PROJECTROOT_DIR))
-from benchmarking.baselines.v0_binned import V0BinnedMethod
 from examples.helpers import download_zenodo_data, format_and_print_results_table, setup_logger
+from wind_up.methods import BinnedPowerCurveMethod
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -363,7 +363,7 @@ def main_wedowind_analysis(
         period=(history_start, post_last + TIMEBASE),
         report="aep",
     )
-    method = V0BinnedMethod(
+    method = BinnedPowerCurveMethod(
         options={
             "years_offset_for_pre_period": 1,
             "years_for_lt_distribution": 1,

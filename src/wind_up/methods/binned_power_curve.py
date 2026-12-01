@@ -1,6 +1,6 @@
 """v0's binned power curve method behind the v1 interface.
 
-``V0BinnedMethod`` answers each analysis with one v0 run (``run_wind_up_analysis``) over the
+``BinnedPowerCurveMethod`` answers each analysis with one v0 run (``run_wind_up_analysis``) over the
 analysis's subjects against its references, then combines each subject's test-reference results
 with v0's ``combine_results``. The run is configured from three places:
 
@@ -138,7 +138,7 @@ def v0_records(records: pd.DataFrame, *, columns: ColumnSchema, timebase: pd.Tim
 
 
 @dataclass
-class V0BinnedMethod:
+class BinnedPowerCurveMethod:
     """v0's binned power curve method, one v0 run per analysis.
 
     Requires the turbine table's ``rotor_diameter_m``, the records' turbine and power roles and,
@@ -174,7 +174,7 @@ class V0BinnedMethod:
         an excluded period
     """
 
-    name: str = "v0_binned"
+    name: str = "binned_power_curve"
     options: Mapping[str, Any] = field(default_factory=dict)
     turbine_type: Mapping[str, Any] = field(default_factory=dict)
     site_name: str = "wind farm"

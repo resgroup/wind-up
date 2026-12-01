@@ -51,12 +51,11 @@ code that has not changed. They were there before; they were not checked.
 
 ## Running the 0.x method from the v1 interface
 
-The 0.x method, the binned power curve, also runs from v1 facts and analyses as `V0BinnedMethod`,
+The 0.x method, the binned power curve, also runs from v1 facts and analyses as
+`wind_up.methods.BinnedPowerCurveMethod`,
 so one declaration of a wind farm can be answered by it and by the v1 methods. The
 [SMARTEOLE notebook](../examples/smarteole_example.ipynb) and
-[`examples/wedowind_example.py`](../examples/wedowind_example.py) do this. Until it moves to
-`wind_up.methods` before 1.0, it is imported from the repository
-(`benchmarking.baselines.v0_binned`), not from the installed package.
+[`examples/wedowind_example.py`](../examples/wedowind_example.py) do this.
 
 On this route some things that were configuration in 0.x come from the facts instead:
 
