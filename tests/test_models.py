@@ -358,3 +358,38 @@ class TestPrePostValidation:
             ValidationError, match=re.escape("End date of pre-period must be before the Start date of post-period.")
         ):
             PrePost(**valid_dates)
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        "2021-09-21 12:40:00+00:00",
+        dt.datetime(2021, 9, 21, 12, 40, tzinfo=dt.timezone.utc),
+        pd.Timestamp("2021-09-21 12:40", tz="UTC"),
+    ],
+)
+def test_date_fields_hold_timestamps(given: str | dt.datetime) -> None:
+    """A date field is a ``pd.Timestamp`` however it was given, as its annotation says, and serialises as before."""
+    prepost = PrePost(
+        pre_first_dt_utc_start=given,
+        pre_last_dt_utc_start="2021-10-21 12:40:00+00:00",
+        post_first_dt_utc_start="2021-11-21 12:40:00+00:00",
+        post_last_dt_utc_start="2021-12-21 12:40:00+00:00",
+    )
+    assert type(prepost.pre_first_dt_utc_start) is pd.Timestamp
+    assert prepost.pre_first_dt_utc_start == pd.Timestamp("2021-09-21 12:40", tz="UTC")
+    assert json.loads(prepost.model_dump_json())["pre_first_dt_utc_start"] == "2021-09-21T12:40:00Z"
+    assert PrePost.model_validate_json(prepost.model_dump_json()) == prepost
+
+
+def test_northing_and_exclusion_dates_hold_timestamps(test_marge_config: WindUpConfig) -> None:
+    cfg = WindUpConfig.model_validate(
+        test_marge_config.model_dump()
+        | {
+            "exclusion_periods_utc": [("ALL", "2021-09-21 12:40:00+00:00", "2021-09-29 18:10:00+00:00")],
+            "northing_corrections_utc": [("MRG_T01", dt.datetime(2021, 9, 21, tzinfo=dt.timezone.utc), 5.0)],
+        }
+    )
+    assert type(cfg.exclusion_periods_utc[0][1]) is pd.Timestamp
+    assert type(cfg.northing_corrections_utc[0][1]) is pd.Timestamp
+    assert type(cfg.analysis_last_dt_utc_start) is pd.Timestamp
