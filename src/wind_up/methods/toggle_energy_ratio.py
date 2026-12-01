@@ -332,9 +332,10 @@ class ToggleEnergyRatioMethod:
         analysis's period: its on and off records against the analysis's candidate references,
         leaving out each timestamp where any of them has a record not valid for uplift. A subject's records that
         the analysis's labels leave out keep their toggle state and are filtered like a caller's
-        excluded row. The record labels are computed once per call. The group's campaign uplift weights the
-        subjects by the energy they produced with the upgrade on. No AEP uplift is reported; the
-        first analysis asking for one carries the one warning of it.
+        excluded row. The record labels are computed once per call. A group's campaign uplift and sigma
+        use inverse variance by default; an explicit ``net`` weights by the energy the subjects produced
+        with the upgrade on and gives no group sigma. No AEP uplift is reported; the first analysis asking
+        for one carries the one warning of it.
         """
         for analysis in analyses:
             facts.check(analysis)
@@ -498,6 +499,7 @@ class ToggleEnergyRatioMethod:
             warnings=warnings,
             placebo=list(analysis.placebo_timing),
             warn_no_aep=warn_no_aep,
+            supports_inverse_variance=True,
         )
 
     def _estimate_one(self, mi: SubjectRecords) -> SubjectMeasurement:
