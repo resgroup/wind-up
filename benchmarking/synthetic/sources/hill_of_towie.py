@@ -123,15 +123,38 @@ def zenodo_record_files(
             return json.load(f)["files"]
     logger.info("Fetching metadata from zenodo...")
     output_dir.mkdir(parents=True, exist_ok=True)
-    with (
-        requests.Session() as session,
-        session.get(f"https://zenodo.org/api/records/{record_id}", timeout=(_CONNECT_TIMEOUT_S, _READ_TIMEOUT_S)) as r,
-    ):
-        r.raise_for_status()
-        content = r.json()
+    with requests.Session() as session:
+        content = _fetch_record_metadata(session, record_id)
     _write_atomically(metadata_fpath, lambda tmp: tmp.write_text(json.dumps(content)))
     logger.info("Saved metadata to %s", metadata_fpath)
     return content["files"]
+
+
+def _fetch_record_metadata(session: requests.Session, record_id: str) -> dict:
+    """Return a Zenodo record's metadata, retrying transient failures like a file download does."""
+    import requests  # noqa: PLC0415  (lazy: keep network deps out of the import path)
+
+    url = f"https://zenodo.org/api/records/{record_id}"
+    for attempt in range(1, _MAX_DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with session.get(url, timeout=(_CONNECT_TIMEOUT_S, _READ_TIMEOUT_S)) as r:
+                r.raise_for_status()
+                return r.json()
+        except requests.RequestException as e:  # noqa: PERF203  (a retry loop)
+            if not _is_retryable(e) or attempt == _MAX_DOWNLOAD_ATTEMPTS:
+                raise
+            sleep_s = min(_BACKOFF_BASE_S * (2 ** (attempt - 1)), _MAX_BACKOFF_S)
+            logger.warning(
+                "Metadata request %d/%d for Zenodo record %s failed (%s). Sleeping %.1fs before retrying.",
+                attempt,
+                _MAX_DOWNLOAD_ATTEMPTS,
+                record_id,
+                e,
+                sleep_s,
+            )
+            time.sleep(sleep_s)
+    msg = "unreachable: retry loop should have returned or raised"
+    raise RuntimeError(msg)
 
 
 def download_zenodo_data(
