@@ -214,7 +214,8 @@ class BinnedPowerCurveMethod:
     def estimate(self, facts: WindFarmFacts, analyses: Sequence[AnalysisSpec]) -> list[AnalysisOutput]:
         """Answer each analysis with v0's run over its subjects, against its references.
 
-        A run that fails for want of data leaves every subject of the analysis unmeasured.
+        A run that fails for want of data leaves every subject of the analysis unmeasured. Raises when
+        the facts declare north offsets and the options set ``optimize_northing_corrections``.
         """
         for analysis in analyses:
             facts.check(analysis)
@@ -222,6 +223,12 @@ class BinnedPowerCurveMethod:
             msg = f"{self.name} needs the turbine table's {ROTOR_DIAMETER_COL!r}"
             raise MethodConfigurationError(msg)
         facts.columns.require_roles(["turbine", "active_power"])
+        if self.options.get("optimize_northing_corrections") and facts.north_offsets:
+            msg = (
+                f"{self.name}: the facts declare north offsets and the option optimize_northing_corrections "
+                "asks v0 to find its own; give one or the other"
+            )
+            raise MethodConfigurationError(msg)
         return [self._answer(facts, analysis) for analysis in analyses]
 
     def _answer(self, facts: WindFarmFacts, analysis: AnalysisSpec) -> AnalysisOutput:

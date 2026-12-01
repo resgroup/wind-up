@@ -99,6 +99,12 @@ class TestOptions:
         with pytest.raises(MethodConfigurationError, match="ws_bin_width"):
             method._config(ff.facts(), _analysis(), use_lt_distribution=False)  # noqa: SLF001
 
+    def test_declared_north_offsets_and_v0s_own_optimiser_together_are_refused(self, tmp_path: Path) -> None:
+        method = _method(tmp_path, options={**OPTIONS, "optimize_northing_corrections": True})
+        facts = ff.facts(north_offsets=[("T1", ff.at(0), 3.0)])
+        with pytest.raises(MethodConfigurationError, match="one or the other"):
+            method.estimate(facts, [_analysis()])
+
     def test_a_permanent_upgrade_needs_a_pre_period(self, tmp_path: Path) -> None:
         method = _method(tmp_path, options=TOGGLE_OPTIONS)
         with pytest.raises(MethodConfigurationError, match="years_offset_for_pre_period"):

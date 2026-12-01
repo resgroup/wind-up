@@ -80,6 +80,8 @@ On this route some things that were configuration in 0.x come from the facts ins
   counts as fully available. To keep a downtime definition of your own, give the records a
   `ShutdownDuration` column before building the facts; it is then used as given.
 - **Northing.** The facts' declared `north_offsets` are used, not v0's own northing corrections.
+  With no declared offsets, the option `optimize_northing_corrections` lets v0 find its own;
+  giving both raises an error.
 - **Dates, test and reference turbines, toggle signal and settling time** come from the upgrade and
   the analysis.
 
