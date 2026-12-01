@@ -15,8 +15,8 @@ signal of interest is small, operational data is messy, and a credible result
 needs more than a simple before/after power-curve plot.
 
 The package is published on PyPI as `res-wind-up`. It holds two Python packages:
-`wind_up` is the v1 interface, which is in progress, and `wind_up_v0` is the 0.x code,
-unchanged.
+`wind_up` is the v1 interface, which is in progress, and `wind_up_v0` is the 0.x code
+(its northing optimiser aside, see [migrating from 0.x](docs/migrating-from-0.x.md)).
 
 > [!IMPORTANT]
 > Coming from wind-up 0.x? Almost every `wind_up.<module>` import becomes `wind_up_v0.<module>`.

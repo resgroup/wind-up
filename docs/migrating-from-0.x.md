@@ -3,7 +3,8 @@
 From 1.0 the `res-wind-up` distribution holds two packages:
 
 - `wind_up` is the v1 interface: facts, analyses and methods ([the facts API](facts-api.md)).
-- `wind_up_v0` is the 0.x code, unchanged. Everything that 0.x called `wind_up` is here.
+- `wind_up_v0` is the 0.x code. Everything that 0.x called `wind_up` is here, with one change of
+  behaviour: [the northing optimiser](#the-northing-optimiser-gives-different-corrections).
 
 ## What breaks, and the fix
 
@@ -23,8 +24,8 @@ from wind_up_v0.main_analysis import run_wind_up_analysis
 from wind_up_v0.models import PlotConfig, WindUpConfig
 ```
 
-Nothing else about a 0.x analysis changes: the configuration, the YAML files and the results are
-the same.
+Nothing else about a 0.x analysis changes: the configuration and the YAML files are the same, and
+so are the results unless the analysis sets `optimize_northing_corrections`.
 
 **An old path fails on import, with the new path in the message.** Importing a 0.x module path
 such as `wind_up.models` or `wind_up.plots.detrend_plots` raises an `ImportError`:
@@ -36,6 +37,21 @@ ImportError: wind_up.models is a res-wind-up 0.x path. From 1.0 the 0.x code is 
 Three modules exist in both packages: `wind_up.circular_math`, `wind_up.era5` and
 `wind_up.northing`. The first two hold every 0.x name, so imports from them keep working. A 0.x
 name of `wind_up.northing` raises the same `ImportError`, naming `wind_up_v0.northing`.
+
+### The northing optimiser gives different corrections
+
+**`optimize_northing_corrections: true` finds a different northing table from 0.7.** The 0.x
+optimiser is replaced by the estimator of [the v1 northing method](northing.md): each turbine is
+anchored to reanalysis and then northed against the wind farm's direction, as before, but the
+changepoints and offsets come from the new search. On the same data the table can differ in the
+number of changepoints, their dates and their offsets, and the uplift moves with it, usually
+slightly.
+
+To keep the northing of an existing 0.7 analysis, give its corrections instead of optimising
+again: a 0.7 run writes them to `optimized_northing_corrections.yaml` in its output folder, in the
+form `northing_corrections_utc` reads. Set `northing_corrections_utc` to that list (or `!include`
+the file) and remove `optimize_northing_corrections`. Either way, look at the northing plots of
+the first 1.0 run; a short segment far from its neighbours deserves a second look.
 
 **A package that depends on 0.x without an upper bound installs 1.0.** A requirement such as
 `res-wind-up>=0.7` picks up 1.0 on a fresh install, and the package then fails at its first
