@@ -1,4 +1,4 @@
-"""The SMARTEOLE analysis of ``tests/test_smarteole.py`` through the v1 interface, with v0_binned."""
+"""The SMARTEOLE analysis of ``tests/test_smarteole.py`` through the v1 interface, with binned_power_curve."""
 
 from __future__ import annotations
 
@@ -7,12 +7,12 @@ from typing import TYPE_CHECKING
 import pandas as pd
 import pytest
 
-from benchmarking.baselines.v0_binned import V0BinnedMethod
 from examples.smarteole_utils import DERATED, SmartEoleExtractor
 from tests.conftest import TEST_DATA_FLD
 from tests.test_smarteole import _prep_results
 from wind_up.analysis import AnalysisSpec
 from wind_up.facts import Reanalysis, Upgrade, WindFarmFacts
+from wind_up.methods.binned_power_curve import BinnedPowerCurveMethod
 from wind_up.schema import ColumnSchema
 
 if TYPE_CHECKING:
@@ -99,9 +99,9 @@ def smarteole_facts() -> tuple[WindFarmFacts, AnalysisSpec]:
     return facts, analysis
 
 
-def smarteole_method(out_dir: Path) -> V0BinnedMethod:
-    """Return v0_binned with the SMARTEOLE example's own v0 settings."""
-    return V0BinnedMethod(
+def smarteole_method(out_dir: Path) -> BinnedPowerCurveMethod:
+    """Return binned_power_curve with the SMARTEOLE example's own v0 settings."""
+    return BinnedPowerCurveMethod(
         options={
             "require_ref_wake_free": True,
             "detrend_min_hours": 12,
@@ -138,7 +138,7 @@ def smarteole_method(out_dir: Path) -> V0BinnedMethod:
 
 
 def smarteole_output(out_dir: Path) -> AnalysisOutput:
-    """Return the SMARTEOLE analysis answered by v0_binned."""
+    """Return the SMARTEOLE analysis answered by binned_power_curve."""
     facts, analysis = smarteole_facts()
     (output,) = smarteole_method(out_dir).estimate(facts, [analysis])
     return output

@@ -28,6 +28,7 @@ from wind_up.subject import (
     SubjectMeasurement,
     SubjectRecords,
     answer_analyses,
+    measured_row,
     measurement_of,
     subject_records,
     with_states,
@@ -463,3 +464,21 @@ def test_placebo_timing_is_refused_by_methods_that_do_not_measure_placebos() -> 
     analysis = AnalysisSpec(name="a", upgrade="control", subjects=["T1"], placebo_timing={"T3": ff.toggle_frame()})
     with pytest.raises(MethodConfigurationError, match="placebo"):
         answer_analyses(facts, [analysis], name="fixed", measure=_Fixed(0.0).measure)  # type: ignore[arg-type]
+
+
+def test_measured_row_reads_used_flags_with_gaps() -> None:
+    """A ``used`` column holding True, False and missing is an object column; reading it must not warn."""
+    index = pd.date_range("2024-01-01", periods=4, freq="10min", tz="UTC")
+    rows = pd.DataFrame(
+        {
+            "used": pd.Series([True, None, False, True], index=index, dtype=object),
+            "segment": ["upgraded", "upgraded", "baseline", "baseline"],
+            "power": [100.0, 200.0, 300.0, 400.0],
+        },
+        index=index,
+    )
+    measurement = SubjectMeasurement(p50_overall=0.02, sigma_overall=0.01, labeled_rows=rows)
+    row = measured_row("T1", measurement=measurement, power_col="power", timebase=pd.Timedelta(minutes=10))
+    assert row["actual_energy"] == pytest.approx(100.0)
+    assert row["hours_on"] == pytest.approx(1 / 6)
+    assert row["hours_off"] == pytest.approx(1 / 6)

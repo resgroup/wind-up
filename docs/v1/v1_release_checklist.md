@@ -241,7 +241,7 @@ output files (and later read from the declaration's `method:` block) is the same
 | name | class | was | status |
 |---|---|---|---|
 | `toggle_energy_ratio` | `ToggleEnergyRatioMethod` | `toggle_specialist`, `ToggleSpecialistMethod` | renamed with the move into `src/` |
-| `binned_power_curve` | `BinnedPowerCurveMethod` | `v0_binned`, `V0BinnedMethod` | rename when it moves into `src/` |
+| `binned_power_curve` | `BinnedPowerCurveMethod` | `v0_binned`, `V0BinnedMethod` | renamed with the move into `src/` |
 | `counterfactual_power` | `CounterfactualPowerMethod` | `power_model`, `PowerModelMethod` | rename when it moves into `src/`; the frozen benchmarks are keyed by the old name |
 
 `naive_ratio` stays in `benchmarking/` as a yardstick and is not shipped. Documents written

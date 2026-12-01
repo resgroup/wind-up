@@ -13,6 +13,7 @@ from wind_up.layout import Layout
 from wind_up.northing import add_wake_nadir_shift, apply_north_table, north_farm
 from wind_up.wake_nadir import (
     _aggregate,
+    _corrections,
     _farm_correction,
     _own_corrections,
     wake_nadir_offsets,
@@ -381,6 +382,60 @@ def test_single_pairs_pool_into_one_farm_correction() -> None:
     """With no turbine resolving two pairs, every resolved pair votes on one correction for the farm."""
     assert _farm_correction({"A": [1.0], "B": [], "Z": [3.0], "Y": [2.5]}) == pytest.approx(2.5)
     assert _farm_correction({"A": [], "B": []}) == 0.0
+
+
+def test_one_pair_alone_shifts_the_farm_with_a_warning(caplog: pytest.LogCaptureFixture) -> None:
+    """One curve can be many degrees out, so the log says the farm's shift rests on it alone."""
+    with caplog.at_level("WARNING", logger="wind_up.wake_nadir"):
+        assert _farm_correction({"A": [4.0], "B": [], "Z": []}) == pytest.approx(4.0)
+    assert "single wake pair" in caplog.text
+
+
+def test_pairs_that_disagree_do_not_shift_the_farm(caplog: pytest.LogCaptureFixture) -> None:
+    """Two pairs 7 degrees apart say the curves are biased, not that the farm shares an error."""
+    with caplog.at_level("WARNING", logger="wind_up.wake_nadir"):
+        assert _farm_correction({"A": [4.3], "B": [-2.9]}) == 0.0
+    assert "disagree" in caplog.text
+
+
+def test_a_nadir_near_the_sector_edge_does_not_vote_on_the_farm_correction() -> None:
+    """A nadir the fit sees one side of is left out, so it cannot drag the pool towards the edge."""
+    pairs = {"A": [4.0], "B": [13.0], "Z": [5.0]}
+    assert _farm_correction(pairs, max_abs_deg=10.0) == pytest.approx(4.5)
+    assert _farm_correction({"A": [4.0], "B": [13.0]}, max_abs_deg=10.0) == pytest.approx(4.0)
+
+
+def test_a_lone_nadir_near_the_sector_edge_does_not_shift_the_farm(caplog: pytest.LogCaptureFixture) -> None:
+    """The case this guards: one noisy pair with its nadir at the sector's edge moved every turbine 13 degrees."""
+    with caplog.at_level("WARNING", logger="wind_up.wake_nadir"):
+        assert _farm_correction({"A": [13.0], "B": [], "Z": []}, max_abs_deg=10.0) == 0.0
+    assert "no wake-nadir shift" in caplog.text
+
+
+def test_one_turbines_pairs_are_not_handed_to_the_farm_unchecked(caplog: pytest.LogCaptureFixture) -> None:
+    """One turbine resolving several thin pairs, two at the sector's edge, once moved every turbine 13 degrees.
+
+    The edge pairs vote on nothing, so no turbine has two pairs left, and the farm's remaining pairs disagree.
+    """
+    pairs: dict[str, list[float]] = {"A": [4.2], "B": [-4.6, 13.1, 13.0], "C": [], "D": []}
+    with caplog.at_level("WARNING", logger="wind_up.wake_nadir"):
+        corrections = _corrections(_two_pair_layout(), pair_corrections=pairs, max_abs_deg=10.0)
+    assert corrections == dict.fromkeys("ABCD", 0.0)
+    assert "disagree" in caplog.text
+
+
+def test_a_lone_resolved_turbine_pools_with_the_farms_other_pairs() -> None:
+    """One turbine with two agreeing pairs does not set the farm alone; every pair of the farm votes."""
+    pairs: dict[str, list[float]] = {"A": [2.0, 3.0], "B": [4.0], "C": [], "D": []}
+    corrections = _corrections(_two_pair_layout(), pair_corrections=pairs, max_abs_deg=10.0)
+    assert corrections == pytest.approx(dict.fromkeys("ABCD", 3.0))
+
+
+def test_two_resolved_turbines_keep_their_own_corrections() -> None:
+    pairs: dict[str, list[float]] = {"A": [2.0, 3.0], "B": [5.0, 6.0, 14.0], "C": [], "D": []}
+    corrections = _corrections(_two_pair_layout(), pair_corrections=pairs, max_abs_deg=10.0)
+    assert corrections["A"] == pytest.approx(2.5)
+    assert corrections["B"] == pytest.approx(5.5)
 
 
 def _two_pair_layout() -> Layout:

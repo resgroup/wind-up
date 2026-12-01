@@ -1,4 +1,4 @@
-"""Tests for v0_binned: the v0 run each analysis configures from the facts, and its answer.
+"""Tests for binned_power_curve: the v0 run each analysis configures from the facts, and its answer.
 
 v0's own pipeline is stubbed; the slow SMARTEOLE test runs it for real.
 """
@@ -13,13 +13,13 @@ import pandas as pd
 import pytest
 
 import wind_up
-from benchmarking.baselines import v0_binned
-from benchmarking.baselines.v0_binned import EXCLUDE_ROW_COL, V0BinnedMethod, v0_records
 from tests.wind_up import facts_fixtures as ff
 from wind_up.analysis import AnalysisSpec
 from wind_up.facts import NonTurbineMeasurement, Reanalysis, Upgrade
 from wind_up.labels import Label
 from wind_up.method import MethodConfigurationError
+from wind_up.methods import binned_power_curve
+from wind_up.methods.binned_power_curve import EXCLUDE_ROW_COL, BinnedPowerCurveMethod, v0_records
 from wind_up.operating_state import OperatingStateConfig, StateValidity
 from wind_up.toggle import ToggleSchedule
 from wind_up_v0.constants import TIMESTAMP_COL, DataColumns
@@ -40,10 +40,10 @@ TURBINE_TYPE = {"normal_operation_pitch_range": (-10.0, 40.0), "normal_operation
 TOGGLE_OPTIONS = {"years_for_lt_distribution": 1, "years_for_detrend": 1, "ws_bin_width": 1.0}
 
 
-def _method(tmp_path: Path, **kwargs: Any) -> V0BinnedMethod:  # noqa: ANN401
+def _method(tmp_path: Path, **kwargs: Any) -> BinnedPowerCurveMethod:  # noqa: ANN401
     kwargs.setdefault("options", OPTIONS)
     kwargs.setdefault("turbine_type", TURBINE_TYPE)
-    return V0BinnedMethod(out_dir=tmp_path, **kwargs)
+    return BinnedPowerCurveMethod(out_dir=tmp_path, **kwargs)
 
 
 def _analysis(**fields: Any) -> AnalysisSpec:  # noqa: ANN401
@@ -71,23 +71,23 @@ def _lidar(**columns: str) -> NonTurbineMeasurement:
 class TestOptions:
     def test_a_field_the_facts_set_is_refused(self) -> None:
         with pytest.raises(MethodConfigurationError, match="come from the facts"):
-            V0BinnedMethod(options={"exclusion_periods_utc": []})
+            BinnedPowerCurveMethod(options={"exclusion_periods_utc": []})
 
     def test_a_field_v0_does_not_have_is_refused(self) -> None:
         with pytest.raises(MethodConfigurationError, match="not fields of v0"):
-            V0BinnedMethod(options={"no_such_field": 1})
+            BinnedPowerCurveMethod(options={"no_such_field": 1})
 
     def test_a_toggle_field_the_facts_set_is_refused(self) -> None:
         with pytest.raises(MethodConfigurationError, match="toggle options"):
-            V0BinnedMethod(options={"toggle": {"toggle_change_settling_filter_seconds": 60}})
+            BinnedPowerCurveMethod(options={"toggle": {"toggle_change_settling_filter_seconds": 60}})
 
     def test_a_turbine_type_fact_is_refused(self) -> None:
         with pytest.raises(MethodConfigurationError, match="turbine_type fields"):
-            V0BinnedMethod(turbine_type={"rated_power_kw": 2000.0})
+            BinnedPowerCurveMethod(turbine_type={"rated_power_kw": 2000.0})
 
     def test_an_unknown_analysis_label_stage_is_refused(self) -> None:
         with pytest.raises(MethodConfigurationError, match="analysis_label_stage"):
-            V0BinnedMethod(analysis_label_stage="detrending")  # type: ignore[arg-type]
+            BinnedPowerCurveMethod(analysis_label_stage="detrending")  # type: ignore[arg-type]
 
     def test_a_required_turbine_type_field_missing_is_named(self, tmp_path: Path) -> None:
         method = _method(tmp_path, turbine_type={})
@@ -98,6 +98,12 @@ class TestOptions:
         method = _method(tmp_path, options={"years_offset_for_pre_period": 1})
         with pytest.raises(MethodConfigurationError, match="ws_bin_width"):
             method._config(ff.facts(), _analysis(), use_lt_distribution=False)  # noqa: SLF001
+
+    def test_declared_north_offsets_and_v0s_own_optimiser_together_are_refused(self, tmp_path: Path) -> None:
+        method = _method(tmp_path, options={**OPTIONS, "optimize_northing_corrections": True})
+        facts = ff.facts(north_offsets=[("T1", ff.at(0), 3.0)])
+        with pytest.raises(MethodConfigurationError, match="one or the other"):
+            method.estimate(facts, [_analysis()])
 
     def test_a_permanent_upgrade_needs_a_pre_period(self, tmp_path: Path) -> None:
         method = _method(tmp_path, options=TOGGLE_OPTIONS)
@@ -271,10 +277,10 @@ class TestToggleConfiguration:
         schedule = ToggleSchedule(period=pd.Timedelta(minutes=20), start=ff.START)
         upgrade = Upgrade(name="control", turbines=("T1",), timing=schedule)
         index = pd.date_range(ff.START, periods=6, freq=ff.TIMEBASE)
-        frame = v0_binned._toggle_frame(upgrade, index=index, turbines=ff.NAMES)  # noqa: SLF001
+        frame = binned_power_curve._toggle_frame(upgrade, index=index, turbines=ff.NAMES)  # noqa: SLF001
         assert frame is not None
         assert list(frame.columns[:2]) == ["toggle_on", "toggle_off"]
-        assert v0_binned._toggle_frame(ff.permanent(), index=index, turbines=ff.NAMES) is None  # noqa: SLF001
+        assert binned_power_curve._toggle_frame(ff.permanent(), index=index, turbines=ff.NAMES) is None  # noqa: SLF001
 
     def test_frames_per_turbine_become_v0s_frame_per_turbine(self, tmp_path: Path) -> None:
         late = ff.toggle_frame(first=12)
@@ -287,7 +293,7 @@ class TestToggleConfiguration:
         assert cfg.toggle.placebo_toggle_wtgs == ["T3"]
         assert cfg.upgrade_first_dt_utc_start == ff.at(2)
         index = pd.date_range(ff.START, periods=36, freq=ff.TIMEBASE)
-        frame = v0_binned._toggle_frame(upgrade, index=index, turbines=ff.NAMES)  # noqa: SLF001
+        frame = binned_power_curve._toggle_frame(upgrade, index=index, turbines=ff.NAMES)  # noqa: SLF001
         assert frame is not None
         assert list(frame.index.get_level_values(0).unique()) == list(ff.NAMES)
         pd.testing.assert_frame_equal(frame.loc["T2"], late, check_names=False)
@@ -298,7 +304,7 @@ class TestExcludedRecords:
     @staticmethod
     def _excluded(facts: WindFarmFacts, analysis: AnalysisSpec, *, analysis_labels: bool = False) -> pd.Series:
         upgrade = facts.upgrade(analysis.upgrade)
-        mask = v0_binned._excluded_records(  # noqa: SLF001
+        mask = binned_power_curve._excluded_records(  # noqa: SLF001
             facts, analysis, upgrade=upgrade, first=ff.at(3), analysis_labels=analysis_labels
         )
         return pd.Series(mask, index=pd.MultiIndex.from_arrays([facts.records.index, facts.records[ff.COLS.turbine]]))
@@ -353,7 +359,7 @@ class TestExcludedRecords:
     def test_comparison_exclusions_are_each_subjects_left_out_timestamps(self) -> None:
         facts = ff.facts(self._labelled((1, 2)), labels=[Label(name="steered", column="flag")])
         analysis = _analysis(subjects=["T1", "T4"], references=["T2"], exclude_labels=["steered"])
-        exclusions = v0_binned._comparison_exclusions(facts, analysis)  # noqa: SLF001
+        exclusions = binned_power_curve._comparison_exclusions(facts, analysis)  # noqa: SLF001
         expected = pd.date_range(ff.at(1), ff.at(2), freq=ff.TIMEBASE, inclusive="left")
         assert sorted(exclusions) == ["T1", "T4"]
         for subject in ("T1", "T4"):
@@ -421,8 +427,8 @@ class _Pipeline:
         self.calls: list[dict] = []
         self.fails = fails
         self.unmeasured = unmeasured
-        monkeypatch.setattr(v0_binned.AssessmentInputs, "from_cfg", self.from_cfg)
-        monkeypatch.setattr(v0_binned, "run_wind_up_analysis", self.run)
+        monkeypatch.setattr(binned_power_curve.AssessmentInputs, "from_cfg", self.from_cfg)
+        monkeypatch.setattr(binned_power_curve, "run_wind_up_analysis", self.run)
 
     def from_cfg(self, **kwargs: Any) -> dict:  # noqa: ANN401
         self.calls.append(kwargs)
@@ -619,7 +625,7 @@ class TestAnsweringAnalyses:
 
     def test_without_an_out_dir_a_temp_dir_is_used(self, monkeypatch: pytest.MonkeyPatch) -> None:
         pipeline = _Pipeline(monkeypatch)
-        V0BinnedMethod(options=OPTIONS, turbine_type=TURBINE_TYPE).estimate(ff.facts(), [_analysis()])
+        BinnedPowerCurveMethod(options=OPTIONS, turbine_type=TURBINE_TYPE).estimate(ff.facts(), [_analysis()])
         assert pipeline.calls[0]["cfg"].out_dir.exists()
 
 
@@ -640,7 +646,7 @@ class TestPlacebo:
         assert cfg.toggle.placebo_toggle_wtgs == ["T3", "T4"]
         assert cfg.toggle.toggle_file_per_turbine
         index = pd.date_range(ff.START, periods=36, freq=ff.TIMEBASE)
-        frame = v0_binned._toggle_frame(  # noqa: SLF001
+        frame = binned_power_curve._toggle_frame(  # noqa: SLF001
             facts.upgrade("control"), index=index, turbines=ff.NAMES, placebo=analysis.placebo_timing
         )
         assert frame is not None
@@ -662,8 +668,8 @@ class TestPlacebo:
         tdf = pd.DataFrame(
             {"test_wtg": ["T1", "T3"], "is_ref": [False, True], "p50_uplift": [0.03, 0.001], "sigma": [0.01, 0.02]}
         )
-        monkeypatch.setattr(V0BinnedMethod, "_run", lambda *_a, **_k: (trdf, tdf))
-        monkeypatch.setattr(v0_binned, "_actual_energy", lambda _pairs: 100.0)
+        monkeypatch.setattr(BinnedPowerCurveMethod, "_run", lambda *_a, **_k: (trdf, tdf))
+        monkeypatch.setattr(binned_power_curve, "_actual_energy", lambda _pairs: 100.0)
         analysis = _analysis(
             upgrade="control",
             subjects=["T1"],

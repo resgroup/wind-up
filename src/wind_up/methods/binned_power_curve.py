@@ -1,6 +1,6 @@
 """v0's binned power curve method behind the v1 interface.
 
-``V0BinnedMethod`` answers each analysis with one v0 run (``run_wind_up_analysis``) over the
+``BinnedPowerCurveMethod`` answers each analysis with one v0 run (``run_wind_up_analysis``) over the
 analysis's subjects against its references, then combines each subject's test-reference results
 with v0's ``combine_results``. The run is configured from three places:
 
@@ -138,7 +138,7 @@ def v0_records(records: pd.DataFrame, *, columns: ColumnSchema, timebase: pd.Tim
 
 
 @dataclass
-class V0BinnedMethod:
+class BinnedPowerCurveMethod:
     """v0's binned power curve method, one v0 run per analysis.
 
     Requires the turbine table's ``rotor_diameter_m``, the records' turbine and power roles and,
@@ -174,7 +174,7 @@ class V0BinnedMethod:
         an excluded period
     """
 
-    name: str = "v0_binned"
+    name: str = "binned_power_curve"
     options: Mapping[str, Any] = field(default_factory=dict)
     turbine_type: Mapping[str, Any] = field(default_factory=dict)
     site_name: str = "wind farm"
@@ -214,7 +214,8 @@ class V0BinnedMethod:
     def estimate(self, facts: WindFarmFacts, analyses: Sequence[AnalysisSpec]) -> list[AnalysisOutput]:
         """Answer each analysis with v0's run over its subjects, against its references.
 
-        A run that fails for want of data leaves every subject of the analysis unmeasured.
+        A run that fails for want of data leaves every subject of the analysis unmeasured. Raises when
+        the facts declare north offsets and the options set ``optimize_northing_corrections``.
         """
         for analysis in analyses:
             facts.check(analysis)
@@ -222,6 +223,12 @@ class V0BinnedMethod:
             msg = f"{self.name} needs the turbine table's {ROTOR_DIAMETER_COL!r}"
             raise MethodConfigurationError(msg)
         facts.columns.require_roles(["turbine", "active_power"])
+        if self.options.get("optimize_northing_corrections") and facts.north_offsets:
+            msg = (
+                f"{self.name}: the facts declare north offsets and the option optimize_northing_corrections "
+                "asks v0 to find its own; give one or the other"
+            )
+            raise MethodConfigurationError(msg)
         return [self._answer(facts, analysis) for analysis in analyses]
 
     def _answer(self, facts: WindFarmFacts, analysis: AnalysisSpec) -> AnalysisOutput:

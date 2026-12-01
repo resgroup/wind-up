@@ -11,10 +11,21 @@ from typing import Annotated
 import numpy as np
 import pandas as pd
 import yaml
-from pydantic import BaseModel, BeforeValidator, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, GetPydanticSchema, model_validator
+from pydantic_core import core_schema
 
 from wind_up_v0.constants import OUTPUT_DIR
 from wind_up_v0.yaml_loader import Loader, construct_include
+
+# A date field: read as pydantic reads a datetime, held as a ``pd.Timestamp``.
+UtcTimestamp = Annotated[
+    pd.Timestamp,
+    GetPydanticSchema(
+        lambda _source, _handler: core_schema.no_info_after_validator_function(
+            pd.Timestamp, core_schema.datetime_schema()
+        )
+    ),
+]
 
 logger = logging.getLogger(__name__)
 
@@ -165,16 +176,16 @@ class Toggle(BaseModel):
 class PrePost(BaseModel):
     """PrePost model."""
 
-    pre_first_dt_utc_start: dt.datetime = Field(
+    pre_first_dt_utc_start: UtcTimestamp = Field(
         description="First time to use in pre-upgrade analysis, UTC Start format",
     )
-    pre_last_dt_utc_start: dt.datetime = Field(
+    pre_last_dt_utc_start: UtcTimestamp = Field(
         description="Last time to use in pre-upgrade analysis, UTC Start format",
     )
-    post_first_dt_utc_start: dt.datetime = Field(
+    post_first_dt_utc_start: UtcTimestamp = Field(
         description="First time to use in post-upgrade analysis, UTC Start format",
     )
-    post_last_dt_utc_start: dt.datetime = Field(
+    post_last_dt_utc_start: UtcTimestamp = Field(
         description="Last time to use in post-upgrade analysis, UTC Start format",
     )
 
@@ -268,25 +279,25 @@ class WindUpConfig(BaseModel):
         default=[],
         description="List of non turbine references",
     )
-    upgrade_first_dt_utc_start: dt.datetime = Field(
+    upgrade_first_dt_utc_start: UtcTimestamp = Field(
         description="First time when test turbine is upgraded, UTC Start format",
     )
-    analysis_last_dt_utc_start: dt.datetime = Field(
+    analysis_last_dt_utc_start: UtcTimestamp = Field(
         description="Last time to use in upgrade analysis, UTC Start format",
     )
-    analysis_first_dt_utc_start: dt.datetime = Field(
+    analysis_first_dt_utc_start: UtcTimestamp = Field(
         description="First time to use in upgrade analysis, UTC Start format",
     )
-    lt_first_dt_utc_start: dt.datetime = Field(
+    lt_first_dt_utc_start: UtcTimestamp = Field(
         description="First time to use in long term analysis, UTC Start format",
     )
-    lt_last_dt_utc_start: dt.datetime = Field(
+    lt_last_dt_utc_start: UtcTimestamp = Field(
         description="Last time to use in long term analysis, UTC Start format",
     )
-    detrend_first_dt_utc_start: dt.datetime = Field(
+    detrend_first_dt_utc_start: UtcTimestamp = Field(
         description="First time to use in detrend analysis, UTC Start format",
     )
-    detrend_last_dt_utc_start: dt.datetime = Field(
+    detrend_last_dt_utc_start: UtcTimestamp = Field(
         description="Last time to use in detrend analysis, UTC Start format",
     )
     years_offset_for_pre_period: int | None = Field(
@@ -323,7 +334,7 @@ class WindUpConfig(BaseModel):
         examples=[["YawAngleMin", "YawAngleMax"]],
     )
     asset: Asset
-    exclusion_periods_utc: list[tuple[str, dt.datetime, dt.datetime]] = Field(
+    exclusion_periods_utc: list[tuple[str, UtcTimestamp, UtcTimestamp]] = Field(
         default=[],
         description="Turbine id or 'ALL', first UTC timestamp to exclude, last UTC timestamp to exclude",
         examples=[
@@ -332,7 +343,7 @@ class WindUpConfig(BaseModel):
             dt.datetime(2021, 9, 29, 18, 10, tzinfo=dt.timezone.utc),
         ],
     )
-    yaw_data_exclusions_utc: list[tuple[str, dt.datetime, dt.datetime]] = Field(
+    yaw_data_exclusions_utc: list[tuple[str, UtcTimestamp, UtcTimestamp]] = Field(
         default=[],
         description="Turbine id or 'ALL', first UTC start format timestamp to exclude yaw data,"
         " last UTC timestamp to exclude yaw data",
@@ -346,7 +357,7 @@ class WindUpConfig(BaseModel):
         default=False,
         description="run northing correction optimization",
     )
-    northing_corrections_utc: list[tuple[str, dt.datetime, float]] = Field(
+    northing_corrections_utc: list[tuple[str, UtcTimestamp, float]] = Field(
         default=[],
         description="Turbine id, first UTC timestamp to correct, correction to add to yaw data",
         examples=["SMV1", dt.datetime(2021, 9, 21, 12, 40, tzinfo=dt.timezone.utc), 15],

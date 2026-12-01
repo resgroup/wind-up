@@ -6,7 +6,7 @@ convenience form) or an explicit, possibly **irregular** ``toggle_df`` (per-time
 needs). Prepost is described by a changeover ``pd.Timestamp``.
 
 Whatever the form, :func:`resolve_toggle` turns it into the three row-sets a method legitimately
-needs, so ``naive_ratio``, ``power_model`` and ``v0_binned`` all agree on which rows are what:
+needs, so ``naive_ratio``, ``power_model`` and ``binned_power_curve`` all agree on which rows are what:
 
 - ``upgraded`` — the "on" rows (the segment whose uplift is estimated).
 - ``campaign_baseline`` — the strict "off" rows (``toggle_off``). The on/off energy comparison and

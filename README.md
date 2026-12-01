@@ -15,8 +15,8 @@ signal of interest is small, operational data is messy, and a credible result
 needs more than a simple before/after power-curve plot.
 
 The package is published on PyPI as `res-wind-up`. It holds two Python packages:
-`wind_up` is the v1 interface, which is in progress, and `wind_up_v0` is the 0.x code,
-unchanged.
+`wind_up` is the v1 interface, which is in progress, and `wind_up_v0` is the 0.x code
+(its northing optimiser aside, see [migrating from 0.x](docs/migrating-from-0.x.md)).
 
 > [!IMPORTANT]
 > Coming from wind-up 0.x? Almost every `wind_up.<module>` import becomes `wind_up_v0.<module>`.
@@ -117,15 +117,14 @@ Which method each can use:
 | Method | Facts API | YAML campaign run |
 | --- | --- | --- |
 | Toggle energy ratio (`wind_up.methods.ToggleEnergyRatioMethod`) | yes | no |
-| Binned power curve, the 0.x method (`V0BinnedMethod`) | yes, from a clone | no |
+| Binned power curve, the 0.x method (`wind_up.methods.BinnedPowerCurveMethod`) | yes | no |
 | Power model, the v1 method (`PowerModelMethod`) | yes, from a clone | yes; it is the only method the run uses |
 
 > [!NOTE]
 > The `benchmarking/` folder is the evaluation platform that v1 methods are developed and scored
-> on. It is not part of the product and will not be in the 1.0 package. Two methods and the YAML
+> on. It is not part of the product and will not be in the 1.0 package. One method and the YAML
 > campaign run still live there and move into `wind_up` before 1.0: until then
-> `V0BinnedMethod` is imported from `benchmarking.baselines.v0_binned`, `PowerModelMethod` from
-> `benchmarking.baselines.power_model`, and the campaign run is
+> `PowerModelMethod` is imported from `benchmarking.baselines.power_model`, and the campaign run is
 > `python -m benchmarking.campaigns run`. Code that imports from `benchmarking` will need its
 > imports changed at 1.0.
 

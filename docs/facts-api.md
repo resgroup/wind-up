@@ -16,12 +16,12 @@ An analysis is described in three layers:
    per analysis, in order. Every method takes the same facts and analyses, and has its own options.
 
 ```python
-from wind_up import AnalysisSpec, Label, Upgrade, WindFarmFacts, combine, combine_subjects
+from wind_up import AnalysisSpec, Label, Upgrade, WindFarmFacts, combine, combine_placebos, combine_subjects
 from wind_up import NonTurbineMeasurement, Reanalysis
 from wind_up.schema import ColumnSchema
 from wind_up.toggle import ToggleSchedule
 from wind_up.operating_state import OperatingStateConfig, StateValidity
-from wind_up.methods import ToggleEnergyRatioMethod
+from wind_up.methods import BinnedPowerCurveMethod, ToggleEnergyRatioMethod
 ```
 
 The declarations (`WindFarmFacts`, `Upgrade`, `Label`, `AnalysisSpec`) are frozen dataclasses that
@@ -272,7 +272,7 @@ received the upgrade. It is measured as a subject against that timing, with the 
 references as its references, and it stays a reference of the real subjects. Its row of
 `per_turbine` is marked `placebo` and is left out of the analysis's uplift, of `actual_energy`
 and of `combine_subjects`. A placebo that reads far from zero, against its sigma, questions the
-analysis.
+analysis; `combine_placebos` gives the placebo turbines' uplift together.
 
 ## Methods and their output
 
@@ -284,7 +284,7 @@ warning, and the others are answered.
 | Method | Import | Upgrades | Status |
 |---|---|---|---|
 | Toggle energy ratio | `wind_up.methods.ToggleEnergyRatioMethod` | toggle | In the installed package |
-| Binned power curve (the wind-up 0.x method) | `benchmarking.baselines.v0_binned.V0BinnedMethod` | prepost and toggle | In the repository only; moves to `wind_up.methods` before 1.0 |
+| Binned power curve (the wind-up 0.x method) | `wind_up.methods.BinnedPowerCurveMethod` | prepost and toggle | In the installed package |
 | Power model (the v1 method, [described here](v1/method.md)) | `benchmarking.baselines.power_model.PowerModelMethod` | prepost and toggle | In the repository only; moves to `wind_up.methods` before 1.0. The [YAML campaign run](running-a-campaign.md) uses it |
 
 Not every method reads every part of an analysis. The toggle energy ratio and the binned power
@@ -311,8 +311,10 @@ A figure is NaN when it was not asked for or the method cannot give it; `warning
 
 ## Combining
 
-`wind_up.combine(outputs)` combines several analyses' outputs, and
-`wind_up.combine_subjects(output)` the subjects of one output. Both take
+`wind_up.combine(outputs)` combines several analyses' outputs,
+`wind_up.combine_subjects(output)` the subjects of one output, and
+`wind_up.combine_placebos(output)` its placebo turbines, to check that together they read zero
+within their sigma. All three take
 `combination="net"` (the default) or `"inverse_variance"` and return a `CombinedUplift`.
 
 - `net` weights by energy: the total actual energy over the total energy without the upgrade,

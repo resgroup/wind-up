@@ -321,7 +321,7 @@ def measured_row(subject: str, *, measurement: SubjectMeasurement, power_col: st
     }
     if rows is None or not {"used", "segment", power_col} <= set(rows.columns):
         return row
-    used = rows["used"].fillna(value=False).astype(bool)
+    used = rows["used"].astype("boolean").fillna(value=False).astype(bool)
     hours = timebase / pd.Timedelta(hours=1)
     upgraded = used & (rows["segment"] == UPGRADED)
     row["actual_energy"] = float(rows.loc[upgraded, power_col].sum())

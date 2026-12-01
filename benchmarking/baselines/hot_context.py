@@ -2,7 +2,7 @@
 
 ``build_hot_v0_context`` loads the per-turbine metadata and the ERA5 reanalysis once.
 :func:`hot_reanalysis` and :func:`hot_north_offsets` give the reanalysis node and the vendored
-northing table as facts, and :func:`hot_v0_method` gives v0_binned with the vendored turbine type
+northing table as facts, and :func:`hot_v0_method` gives binned_power_curve with the vendored turbine type
 and the settings the harness benchmarks v0 with.
 """
 
@@ -16,10 +16,10 @@ import pandas as pd
 import yaml
 
 from benchmarking import env
-from benchmarking.baselines.v0_binned import V0BinnedMethod
 from benchmarking.synthetic.sources.hill_of_towie import load_hot_metadata, long_to_wind_up_format
 from wind_up.era5 import get_era5_hourly_df
 from wind_up.facts import Reanalysis
+from wind_up.methods.binned_power_curve import BinnedPowerCurveMethod
 from wind_up_v0.reanalysis_data import ReanalysisDataset
 
 if TYPE_CHECKING:
@@ -117,8 +117,8 @@ def hot_reanalysis(context: HotV0Context) -> list[Reanalysis]:
     ]
 
 
-def hot_v0_method(**overrides: object) -> V0BinnedMethod:
-    """Return v0_binned with the vendored turbine type and :data:`HOT_V0_OPTIONS`, reading source-native records.
+def hot_v0_method(**overrides: object) -> BinnedPowerCurveMethod:
+    """Return binned_power_curve with the vendored turbine type and :data:`HOT_V0_OPTIONS`, on source-native records.
 
     :param overrides: the method's fields to set otherwise, ``options`` merged over the defaults
     """
@@ -131,4 +131,4 @@ def hot_v0_method(**overrides: object) -> V0BinnedMethod:
         "to_v0_records": long_to_wind_up_format,
         **overrides,
     }
-    return V0BinnedMethod(**fields)
+    return BinnedPowerCurveMethod(**fields)

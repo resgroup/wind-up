@@ -29,6 +29,7 @@ from benchmarking.synthetic.sources.hill_of_towie import (
     hot_layout,
     long_to_wind_up_format,
     scada_wide_to_long,
+    zenodo_record_files,
 )
 from wind_up_v0.constants import TIMESTAMP_COL, DataColumns
 
@@ -266,6 +267,50 @@ class TestZenodoDownloadRetries:
 
         # closed even though raise_for_status() failed, so the socket does not linger to GC
         response.__exit__.assert_called_once()
+
+
+def _metadata_response(*, status_code: int = 200) -> MagicMock:
+    response = _stub_response(status_code=status_code)
+    response.json.return_value = {"files": [_BIG_FILE_ENTRY]}
+    return response
+
+
+def _fetch_metadata(tmp_path: Path, *, responses: list) -> MagicMock:
+    """Run ``zenodo_record_files`` offline against a scripted sequence of responses."""
+    session = MagicMock()
+    session.get.side_effect = responses
+    session.__enter__.return_value = session
+    session.__exit__.return_value = False
+    with patch("requests.Session", return_value=session), patch("time.sleep"):
+        assert zenodo_record_files("123", output_dir=tmp_path) == [_BIG_FILE_ENTRY]
+    return session
+
+
+class TestZenodoMetadataRetries:
+    """The record metadata request survives the transient failures the real service returns."""
+
+    def test_a_server_error_is_retried_then_succeeds(self, tmp_path: Path) -> None:
+        session = _fetch_metadata(tmp_path, responses=[_metadata_response(status_code=500), _metadata_response()])
+        assert session.get.call_count == 2
+
+    def test_a_read_timeout_is_retried_then_succeeds(self, tmp_path: Path) -> None:
+        session = _fetch_metadata(tmp_path, responses=[requests.ReadTimeout("read timed out"), _metadata_response()])
+        assert session.get.call_count == 2
+
+    def test_a_client_error_is_not_retried(self, tmp_path: Path) -> None:
+        with pytest.raises(requests.HTTPError):
+            _fetch_metadata(tmp_path, responses=[_metadata_response(status_code=404)])
+        assert not (tmp_path / "zenodo_dataset_metadata.json").exists()
+
+    def test_it_gives_up_after_the_last_attempt(self, tmp_path: Path) -> None:
+        responses = [_metadata_response(status_code=503) for _ in range(20)]
+        session = MagicMock()
+        session.get.side_effect = responses
+        session.__enter__.return_value = session
+        session.__exit__.return_value = False
+        with patch("requests.Session", return_value=session), patch("time.sleep"), pytest.raises(requests.HTTPError):
+            zenodo_record_files("123", output_dir=tmp_path)
+        assert session.get.call_count == 10
 
 
 def test_a_download_waits_for_one_already_running_in_another_process(tmp_path: Path) -> None:
