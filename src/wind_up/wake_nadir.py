@@ -27,7 +27,10 @@ MIN_BIN_ROWS = 3
 _MIN_POPULATED_BINS = 8
 # Resolved pairs a turbine needs to take its own correction rather than its neighbours'.
 MIN_RESOLVED_PAIRS = 2
-# Bins either side of the lowest one that the nadir's quadratic fit reads.
+# Turbines that must take their own correction for the others to inherit one; fewer, and the farm's pairs are pooled.
+MIN_RESOLVED_TURBINES = 2
+# Bins either side of the lowest one that the nadir's quadratic fit reads. A nadir closer than this to the
+# sector's edge is fitted from one side only, and its pair does not vote on any correction.
 _FIT_HALF_WINDOW = 5
 # How far each pooled pair may sit from the pool's median for the farm to take the pooled correction.
 POOLED_TOLERANCE_DEG = 3.0
@@ -79,10 +82,23 @@ def wake_nadir_offsets(
             is not None
         ]
 
-    resolved = _own_corrections(pair_corrections)
-    if not resolved:
-        farm = _farm_correction(pair_corrections, max_abs_deg=sector_half_width_deg - _FIT_HALF_WINDOW)
-        return dict.fromkeys(devices, farm)
+    return _corrections(layout, pair_corrections=pair_corrections, max_abs_deg=sector_half_width_deg - _FIT_HALF_WINDOW)
+
+
+def _corrections(
+    layout: Layout, *, pair_corrections: Mapping[str, list[float]], max_abs_deg: float
+) -> dict[str, float]:
+    """Return every turbine's correction from each turbine's resolved pair corrections.
+
+    A pair correction larger than ``max_abs_deg`` votes on nothing. With fewer than
+    ``MIN_RESOLVED_TURBINES`` turbines taking their own correction, the farm takes one pooled
+    correction, so one turbine's pairs are not handed to every other turbine unchecked.
+    """
+    devices = sorted(pair_corrections)
+    trusted = {turbine: [c for c in pairs if abs(c) <= max_abs_deg] for turbine, pairs in pair_corrections.items()}
+    resolved = _own_corrections(trusted)
+    if len(resolved) < MIN_RESOLVED_TURBINES:
+        return dict.fromkeys(devices, _farm_correction(pair_corrections, max_abs_deg=max_abs_deg))
     corrections = _fill(layout, devices=devices, resolved=resolved)
     logger.info(
         "wake-nadir shift: %d of %d turbines take their own correction, the rest their neighbours'; "
@@ -386,8 +402,8 @@ def _own_corrections(pair_corrections: Mapping[str, list[float]]) -> dict[str, f
 def _farm_correction(pair_corrections: Mapping[str, list[float]], *, max_abs_deg: float = np.inf) -> float:
     """Return one correction for the whole farm: the aggregate of its resolved pairs, or zero.
 
-    For a farm where no turbine resolves ``MIN_RESOLVED_PAIRS`` pairs. Shifting every turbine alike
-    keeps the agreement between turbines that changepoints-v-consensus found. Several pairs shift
+    For a farm where fewer than ``MIN_RESOLVED_TURBINES`` turbines take their own correction. Shifting every
+    turbine alike keeps the agreement between turbines that changepoints-v-consensus found. Several pairs shift
     the farm only when each sits within ``POOLED_TOLERANCE_DEG`` of their aggregate. A lone pair
     shifts it with a warning.
 

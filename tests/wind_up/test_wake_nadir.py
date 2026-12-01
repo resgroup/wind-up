@@ -13,6 +13,7 @@ from wind_up.layout import Layout
 from wind_up.northing import add_wake_nadir_shift, apply_north_table, north_farm
 from wind_up.wake_nadir import (
     _aggregate,
+    _corrections,
     _farm_correction,
     _own_corrections,
     wake_nadir_offsets,
@@ -409,6 +410,32 @@ def test_a_lone_nadir_near_the_sector_edge_does_not_shift_the_farm(caplog: pytes
     with caplog.at_level("WARNING", logger="wind_up.wake_nadir"):
         assert _farm_correction({"A": [13.0], "B": [], "Z": []}, max_abs_deg=10.0) == 0.0
     assert "no wake-nadir shift" in caplog.text
+
+
+def test_one_turbines_pairs_are_not_handed_to_the_farm_unchecked(caplog: pytest.LogCaptureFixture) -> None:
+    """One turbine resolving several thin pairs, two at the sector's edge, once moved every turbine 13 degrees.
+
+    The edge pairs vote on nothing, so no turbine has two pairs left, and the farm's remaining pairs disagree.
+    """
+    pairs: dict[str, list[float]] = {"A": [4.2], "B": [-4.6, 13.1, 13.0], "C": [], "D": []}
+    with caplog.at_level("WARNING", logger="wind_up.wake_nadir"):
+        corrections = _corrections(_two_pair_layout(), pair_corrections=pairs, max_abs_deg=10.0)
+    assert corrections == dict.fromkeys("ABCD", 0.0)
+    assert "disagree" in caplog.text
+
+
+def test_a_lone_resolved_turbine_pools_with_the_farms_other_pairs() -> None:
+    """One turbine with two agreeing pairs does not set the farm alone; every pair of the farm votes."""
+    pairs: dict[str, list[float]] = {"A": [2.0, 3.0], "B": [4.0], "C": [], "D": []}
+    corrections = _corrections(_two_pair_layout(), pair_corrections=pairs, max_abs_deg=10.0)
+    assert corrections == pytest.approx(dict.fromkeys("ABCD", 3.0))
+
+
+def test_two_resolved_turbines_keep_their_own_corrections() -> None:
+    pairs: dict[str, list[float]] = {"A": [2.0, 3.0], "B": [5.0, 6.0, 14.0], "C": [], "D": []}
+    corrections = _corrections(_two_pair_layout(), pair_corrections=pairs, max_abs_deg=10.0)
+    assert corrections["A"] == pytest.approx(2.5)
+    assert corrections["B"] == pytest.approx(5.5)
 
 
 def _two_pair_layout() -> Layout:

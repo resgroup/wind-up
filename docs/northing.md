@@ -133,14 +133,16 @@ between them. T21's shift of +6.2 degrees moves the nadir onto the bearing (blue
 ![T19's power and wind-speed ratio to T21, binned by T21's direction, before and after the wake-nadir shift](images/northing/wake_nadir_pair_T21_T19.png)
 
 A turbine's pairs are combined by their circular median, so a majority of consistent pairs
-outvotes one biased by terrain or wake deflection. A turbine needs two resolved pairs to take its
+outvotes one biased by terrain or wake deflection. A pair whose nadir is more than 10 deg from the
+bearing votes on nothing, because the fit cannot see both sides of a nadir that close to the edge
+of the sector. A turbine needs two resolved pairs to take its
 own correction, because one marginal curve can be many degrees out. A turbine short of that takes
-the circular median of its nearest resolved turbines. In a farm where no turbine resolves two,
+the circular median of its nearest resolved turbines. In a farm where fewer than two turbines
+take their own correction,
 every turbine takes one shift, the circular median of the farm's resolved pairs: the shift then
 corrects the farm's common error, the one it exists for, without moving turbines apart that
-changepoints-v-consensus found to agree. One marginal curve could then move every turbine, so the pool is
-guarded. A pair whose nadir is more than 10 deg from the bearing is left out, because the fit
-cannot see both sides of a nadir that close to the edge of the sector. Several pairs shift the
+changepoints-v-consensus found to agree. One turbine's curves could then move every turbine, so
+the pool is guarded. Several pairs shift the
 farm only when each sits within 3 deg of their median; when they disagree, or none is left, no
 turbine is shifted and a warning in the log says why. A lone pair shifts the farm, with a
 warning that the shift rests on it. Each resolved pair's nadir and the shift applied are logged.
