@@ -27,6 +27,10 @@ MIN_BIN_ROWS = 3
 _MIN_POPULATED_BINS = 8
 # Resolved pairs a turbine needs to take its own correction rather than its neighbours'.
 MIN_RESOLVED_PAIRS = 2
+# Bins either side of the lowest one that the nadir's quadratic fit reads.
+_FIT_HALF_WINDOW = 5
+# How far each pooled pair may sit from the pool's median for the farm to take the pooled correction.
+POOLED_TOLERANCE_DEG = 3.0
 
 
 def wake_nadir_offsets(
@@ -77,8 +81,18 @@ def wake_nadir_offsets(
 
     resolved = _own_corrections(pair_corrections)
     if not resolved:
-        return dict.fromkeys(devices, _farm_correction(pair_corrections))
-    return _fill(layout, devices=devices, resolved=resolved)
+        farm = _farm_correction(pair_corrections, max_abs_deg=sector_half_width_deg - _FIT_HALF_WINDOW)
+        return dict.fromkeys(devices, farm)
+    corrections = _fill(layout, devices=devices, resolved=resolved)
+    logger.info(
+        "wake-nadir shift: %d of %d turbines take their own correction, the rest their neighbours'; "
+        "shifts from %.1f to %.1f deg",
+        len(resolved),
+        len(devices),
+        min(corrections.values()),
+        max(corrections.values()),
+    )
+    return corrections
 
 
 def _downstream_of(layout: Layout, *, upstream: str, devices: list[str], cutoff: float) -> list[str]:
@@ -250,7 +264,13 @@ def _pair_nadir(
     nadir_offset = _locate_nadir(curve, counts=counts, populated=populated, half_width=half_width)
     if nadir_offset is None:
         return None
-    logger.debug("pair %s->%s: nadir offset %.2f deg (%d rows)", upstream, downstream, nadir_offset, int(rows.sum()))
+    logger.info(
+        "wake of %s on %s: nadir %.1f deg from the bearing (%d rows)",
+        upstream,
+        downstream,
+        nadir_offset,
+        int(rows.sum()),
+    )
     return -nadir_offset
 
 
@@ -308,7 +328,7 @@ def _locate_nadir(
     half_width: float,
 ) -> float | None:
     """Return the nadir's offset (deg) from a weighted quadratic fit near the minimum, or ``None`` if unresolvable."""
-    fit_half_window = 5
+    fit_half_window = _FIT_HALF_WINDOW
     min_nadir_depth = 0.02
     filled = np.where(populated, curve, np.nan)
     if not np.isfinite(filled).any():
@@ -361,14 +381,45 @@ def _own_corrections(pair_corrections: Mapping[str, list[float]]) -> dict[str, f
     }
 
 
-def _farm_correction(pair_corrections: Mapping[str, list[float]]) -> float:
-    """Return one correction for the whole farm: the aggregate of every resolved pair, zero when none is.
+def _farm_correction(pair_corrections: Mapping[str, list[float]], *, max_abs_deg: float = np.inf) -> float:
+    """Return one correction for the whole farm: the aggregate of its resolved pairs, or zero.
 
     For a farm where no turbine resolves ``MIN_RESOLVED_PAIRS`` pairs. Shifting every turbine alike
-    keeps the agreement between turbines that changepoints-v-consensus found.
+    keeps the agreement between turbines that changepoints-v-consensus found. Several pairs shift
+    the farm only when each sits within ``POOLED_TOLERANCE_DEG`` of their aggregate. A lone pair
+    shifts it with a warning.
+
+    :param max_abs_deg: a pair with a larger correction is left out: its nadir is too near the edge
+        of the sector for the fit to see both sides of it
     """
-    pooled = [correction for pairs in pair_corrections.values() for correction in pairs]
-    return _aggregate(pooled) if pooled else 0.0
+    resolved = [correction for pairs in pair_corrections.values() for correction in pairs]
+    pooled = [correction for correction in resolved if abs(correction) <= max_abs_deg]
+    if not pooled:
+        if resolved:
+            logger.warning(
+                "no wake-nadir shift: the nadir of each of the farm's %d resolved wake pair(s) is more than "
+                "%.0f deg from the bearing, too near the edge of the sector to trust",
+                len(resolved),
+                max_abs_deg,
+            )
+        return 0.0
+    farm = _aggregate(pooled)
+    if len(pooled) == 1:
+        logger.warning(
+            "wake-nadir shift: one farm-wide shift of %.1f deg rests on a single wake pair; check its plot", farm
+        )
+        return farm
+    spread = float(np.max(np.abs(circ_diff(np.array(pooled, dtype=float), farm))))
+    if spread > POOLED_TOLERANCE_DEG:
+        logger.warning(
+            "no wake-nadir shift: the farm's %d wake pairs disagree, up to %.1f deg from their median of %.1f deg",
+            len(pooled),
+            spread,
+            farm,
+        )
+        return 0.0
+    logger.info("wake-nadir shift: one farm-wide shift of %.1f deg from %d wake pairs", farm, len(pooled))
+    return farm
 
 
 def _aggregate(pairs: list[float]) -> float:

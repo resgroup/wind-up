@@ -136,9 +136,15 @@ A turbine's pairs are combined by their circular median, so a majority of consis
 outvotes one biased by terrain or wake deflection. A turbine needs two resolved pairs to take its
 own correction, because one marginal curve can be many degrees out. A turbine short of that takes
 the circular median of its nearest resolved turbines. In a farm where no turbine resolves two,
-every turbine takes one shift, the circular median of every resolved pair, or zero if none
-resolves: the shift then corrects the farm's common error, the one it exists for, without moving
-turbines apart that changepoints-v-consensus found to agree. The shift moves every
+every turbine takes one shift, the circular median of the farm's resolved pairs: the shift then
+corrects the farm's common error, the one it exists for, without moving turbines apart that
+changepoints-v-consensus found to agree. One marginal curve could then move every turbine, so the pool is
+guarded. A pair whose nadir is more than 10 deg from the bearing is left out, because the fit
+cannot see both sides of a nadir that close to the edge of the sector. Several pairs shift the
+farm only when each sits within 3 deg of their median; when they disagree, or none is left, no
+turbine is shifted and a warning in the log says why. A lone pair shifts the farm, with a
+warning that the shift rests on it. Each resolved pair's nadir and the shift applied are logged.
+The shift moves every
 offset in the turbine's table and never changes which rows are valid or where the changepoints are.
 
 The map shows every Hill of Towie turbine's shift. Most are small and positive, with a median of
