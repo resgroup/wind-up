@@ -29,9 +29,6 @@ history: goals, issue drafts and findings logs, kept as a record and not maintai
 - **[findings.md](findings.md)** — empirical findings log from the earlier work.
 - **[analyst_feedback.md](analyst_feedback.md)** — what the W3 dry-run analysts asked
   wind-up for and did not get (AF-numbered), waiting to be triaged into issues.
-- **[design_change_timelines.md](design_change_timelines.md)** — the agreed design for C8:
-  per-turbine change timelines, analysis periods planned from them, and the binned power curve
-  method on those plans.
 - **[references.md](references.md)** — related open-source tools (FLASC, OpenOA,
   DSWE) and key methodology references (Kanev TNO report) to investigate later.
 

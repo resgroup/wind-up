@@ -82,8 +82,10 @@ On this route some things that were configuration in 0.x come from the facts ins
 - **Northing.** The facts' declared `north_offsets` are used, not v0's own northing corrections.
   With no declared offsets, the option `optimize_northing_corrections` lets v0 find its own;
   giving both raises an error.
-- **Dates, test and reference turbines, toggle signal and settling time** come from the upgrade and
-  the analysis.
+- **Dates, test and reference turbines, toggle signal and settling time** come from the
+  modification (a `Change` of kind `"modification"`) and the analysis.
+- **Exclusion periods** are data issues withholding `"all"` (`Change(kind="data_issue", ...)`), and
+  each modification's installation windows.
 
 The method's own options are the remaining fields of v0's `WindUpConfig` and `TurbineType`.
 Results can differ a little from a 0.x run of the same data for these reasons; the notebook states
