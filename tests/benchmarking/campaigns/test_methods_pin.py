@@ -66,7 +66,7 @@ def noisy_scada() -> pd.DataFrame:
 
 def run(timing: object) -> tuple[dict, dict]:
     """Run the campaign and return its score rows and farm rows keyed as the pinned tables are."""
-    declared = campaign(upgrades=[ConstantCpChange(delta=0.05)], upgrade_timing=timing)
+    declared = campaign(changes=[ConstantCpChange(delta=0.05)], upgrade_timing=timing)
     dataset = declared.generate(noisy_scada())
     spec = declared.spec()
 

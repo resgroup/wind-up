@@ -1,4 +1,4 @@
-"""Record labels: the upgrade states, the analyst's own labels, and the columns they are written to."""
+"""Record labels: the change states, the analyst's own labels, and the columns they are written to."""
 
 from __future__ import annotations
 
@@ -11,11 +11,11 @@ import pandas as pd
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-# Upgrade state values.
+# The states of a modification.
 ON = "on"
 OFF = "off"
 NEITHER = "neither"
-UPGRADE_STATES = (ON, OFF, NEITHER)
+CHANGE_STATES = (ON, OFF, NEITHER)
 
 # The uses a label may withhold.
 UPLIFT = "uplift"
@@ -32,14 +32,14 @@ REASON_SEPARATOR = "; "
 FULL_CIRCLE_DEG = 360.0
 
 
-def upgrade_state_column(upgrade: str) -> str:
-    """Return the record-label column holding the upgrade state of the upgrade called ``upgrade``."""
-    return f"upgrade_state: {upgrade}"
+def change_state_column(change: str) -> str:
+    """Return the record-label column holding the state of the modification called ``change``."""
+    return f"change_state: {change}"
 
 
-def settling_reason(upgrade: str) -> str:
-    """Return the reason a record settling after a change of the upgrade called ``upgrade`` is not valid."""
-    return f"settling after a {upgrade} change"
+def settling_reason(change: str) -> str:
+    """Return the reason a record settling after a switch of the modification called ``change`` is not valid."""
+    return f"settling after a {change} change"
 
 
 @dataclass(frozen=True)

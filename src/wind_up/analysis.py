@@ -1,6 +1,6 @@
 """What is asked of the facts, and what a method answers.
 
-An :class:`AnalysisSpec` names an upgrade, the turbines to measure it on and the records to use.
+An :class:`AnalysisSpec` names a modification, the turbines to measure it on and the records to use.
 A method returns one :class:`AnalysisOutput` per analysis. :func:`combine` gives the combined
 uplift of several outputs, :func:`combine_subjects` that of one output's subjects, either by energy
 or by inverse variance.
@@ -47,11 +47,11 @@ PER_TURBINE_COLUMNS = (
 
 @dataclass(frozen=True)
 class AnalysisSpec:
-    """One question asked of the facts: the uplift of an upgrade on a group of turbines.
+    """One question asked of the facts: the uplift of a modification on a group of turbines.
 
     :param name: the analysis's name, for output folders and the warnings register
-    :param upgrade: the name of the upgrade measured
-    :param subjects: the turbines measured, together; every turbine that received the upgrade when None
+    :param changes: the name of the modification measured, or several names; stored as a tuple
+    :param subjects: the turbines measured, together; every turbine the modification affects when None
     :param references: the candidate references; every turbine unchanged over the period when None
     :param period: ``(start, end)``, either side None for open. Left open, a method uses every record
         it can. Given, no record outside ``[start, end)`` is compared; earlier records stay available
@@ -62,16 +62,16 @@ class AnalysisSpec:
     :param report: the uplifts wanted, from :data:`REPORTS`
     :param combination: how a group of subjects' uplifts combine into the analysis's, from
         :data:`COMBINATIONS`: ``inverse_variance`` weights each subject's uplift by the inverse of its
-        variance, for one upgrade on turbines that do not interact; ``net`` is the uplift of the
+        variance, for one modification on turbines that do not interact; ``net`` is the uplift of the
         subjects' energy together, for turbines that interact, such as a wake-steering pair
-    :param placebo_timing: toggle upgrades only: per turbine that did not receive the upgrade, a
+    :param placebo_timing: toggles only: per turbine the modification leaves alone, a
         toggle schedule or frame it never applied. Each is measured as a subject against that
         timing, the analysis's other references as its references, and stays a reference of the
         subjects; its row is marked ``placebo`` and left out of the analysis's uplift.
     """
 
     name: str
-    upgrade: str
+    changes: str | Sequence[str]
     subjects: Sequence[str] | None = None
     references: Sequence[str] | None = None
     period: tuple[pd.Timestamp | None, pd.Timestamp | None] = (None, None)
@@ -89,8 +89,18 @@ class AnalysisSpec:
         for name in ("include_labels", "exclude_labels"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
         object.__setattr__(self, "report", (self.report,) if isinstance(self.report, str) else tuple(self.report))
-        if not self.name.strip() or not self.upgrade.strip():
-            msg = f"an analysis needs a name and an upgrade, got name {self.name!r} and upgrade {self.upgrade!r}"
+        changes = (self.changes,) if isinstance(self.changes, str) else tuple(str(c) for c in self.changes)
+        object.__setattr__(self, "changes", changes)
+        if (
+            not self.name.strip()
+            or not changes
+            or not all(c.strip() for c in changes)
+            or len(set(changes)) != len(changes)
+        ):
+            msg = (
+                f"an analysis needs a name and the changes it measures, each named once; got name {self.name!r} and "
+                f"changes {list(changes)}"
+            )
             raise ValueError(msg)
         if self.subjects is not None and (not self.subjects or len(set(self.subjects)) != len(self.subjects)):
             msg = f"analysis {self.name!r} needs at least one subject, each named once; got {list(self.subjects)}"
@@ -127,8 +137,8 @@ class AnalysisSpec:
             raise ValueError(msg)
 
     def __hash__(self) -> int:
-        """Return a hash of the analysis's name and upgrade."""
-        return hash((self.name, self.upgrade))
+        """Return a hash of the analysis's name and changes."""
+        return hash((self.name, self.changes))
 
 
 @dataclass
@@ -175,7 +185,7 @@ class AnalysisOutput:
 
     @property
     def actual_energy(self) -> float:
-        """Return the energy the subjects produced with the upgrade on; NaN without a per-turbine table."""
+        """Return the energy the subjects produced with the modification on; NaN without a per-turbine table."""
         if self.per_turbine is None or "actual_energy" not in self.per_turbine.columns:
             return float("nan")
         return float(subjects_only(self.per_turbine)["actual_energy"].sum(min_count=1))
@@ -228,9 +238,9 @@ class CombinedUplift:
 def combine(outputs: Sequence[AnalysisOutput], *, combination: str = NET) -> CombinedUplift:
     """Return the combined uplift of ``outputs`` on each basis they all report.
 
-    ``net`` weights by energy: each output's energy without the upgrade is its actual energy over
+    ``net`` weights by energy: each output's energy without the modification is its actual energy over
     one plus its uplift, and the combined uplift is the total actual energy over the total without
-    the upgrade, less one; an output then needs a per-turbine table with ``actual_energy``.
+    the modification, less one; an output then needs a per-turbine table with ``actual_energy``.
     ``inverse_variance`` weights each uplift by the inverse of its variance; every output then
     needs a positive sigma.
 

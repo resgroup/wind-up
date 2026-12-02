@@ -14,7 +14,8 @@ import pandas as pd
 
 from benchmarking.campaigns.declaration import layout_coords
 from wind_up.analysis import CAMPAIGN, AnalysisSpec
-from wind_up.facts import Reanalysis, Upgrade, WindFarmFacts
+from wind_up.change import Change
+from wind_up.facts import Reanalysis, WindFarmFacts
 from wind_up.layout import LATITUDE_COL, LONGITUDE_COL, NAME_COL, ROTOR_DIAMETER_COL, centroid
 from wind_up.operating_state import OperatingStateConfig
 from wind_up.toggle import ToggleSchedule
@@ -86,10 +87,8 @@ def campaign_facts(
         columns=columns,
         timebase=timebase,
         turbines=turbines,
-        upgrades=campaign_upgrades(spec),
+        changes=[*campaign_upgrades(spec), *campaign_declarations(spec)],
         operating_states=operating_states if operating_states is not None else OperatingStateConfig(),
-        exclusions=list(spec.exclusions),
-        operating_state_overrides=list(spec.operating_state_overrides),
         labels=list(labels),
         north_offsets=list(spec.north_offsets or []),
         non_turbine_measurements=list(non_turbine_measurements),
@@ -111,7 +110,7 @@ def plan_analysis(spec: CampaignSpec, plan: AnalysisPlan) -> AnalysisSpec:
     """
     return AnalysisSpec(
         name=plan.turbine,
-        upgrade=upgrade_of(spec, plan.turbine),
+        changes=upgrade_of(spec, plan.turbine),
         subjects=[plan.turbine],
         references=[*plan.power_references, *plan.reserves],
         period=(plan.start, plan.end),
@@ -127,8 +126,8 @@ def _reaches(spec: CampaignSpec) -> dict[str, float]:
     return {t: spec.reach_of(t, spec.works_window(t)) for t in spec.upgraded_turbines}
 
 
-def campaign_upgrades(spec: CampaignSpec) -> list[Upgrade]:
-    """Return the campaign's upgrades: the upgraded turbines', and one per other works window."""
+def campaign_upgrades(spec: CampaignSpec) -> list[Change]:
+    """Return the campaign's modifications: the upgraded turbines', and one per other works window."""
     reaches = _reaches(spec)
     groups: dict[float, list[str]] = {}
     for turbine in spec.upgraded_turbines:
@@ -139,7 +138,8 @@ def campaign_upgrades(spec: CampaignSpec) -> list[Upgrade]:
         name = upgrade_of(spec, turbines[0])
         if isinstance(timing, ToggleSchedule):
             upgrades.append(
-                Upgrade(
+                Change(
+                    kind="modification",
                     name=name,
                     turbines=turbines,
                     timing=timing,
@@ -151,7 +151,8 @@ def campaign_upgrades(spec: CampaignSpec) -> list[Upgrade]:
             )
         elif timing is None:
             upgrades.append(
-                Upgrade(
+                Change(
+                    kind="modification",
                     name=name,
                     turbines=turbines,
                     installation_windows={t: [spec.works[t][0]] for t in turbines},
@@ -159,14 +160,19 @@ def campaign_upgrades(spec: CampaignSpec) -> list[Upgrade]:
                 )
             )
         else:
-            upgrades.append(Upgrade(name=name, turbines=turbines, timing=pd.Timestamp(timing), wake_reach_d=reach))
+            upgrades.append(
+                Change(
+                    kind="modification", name=name, turbines=turbines, timing=pd.Timestamp(timing), wake_reach_d=reach
+                )
+            )
     upgraded = set(spec.upgraded_turbines)
     for turbine, windows in sorted(spec.works.items()):
         for i, window in enumerate(windows):
             if timing is None and turbine in upgraded:
                 continue
             upgrades.append(
-                Upgrade(
+                Change(
+                    kind="modification",
                     name=f"works {turbine} {i}",
                     turbines=[turbine],
                     installation_windows={turbine: [window]},
@@ -174,3 +180,28 @@ def campaign_upgrades(spec: CampaignSpec) -> list[Upgrade]:
                 )
             )
     return upgrades
+
+
+def campaign_declarations(spec: CampaignSpec) -> list[Change]:
+    """Return the campaign's exclusions as data issues and its operating state overrides as operating conditions."""
+    issues = [
+        Change(
+            name=f"exclusion {i}",
+            kind="data_issue",
+            turbines=None if who is None else [who],
+            timing=(start, end),
+            withholds="all",
+        )
+        for i, (who, start, end) in enumerate(spec.exclusions)
+    ]
+    conditions = [
+        Change(
+            name=f"operating state override {i}",
+            kind="operating_condition",
+            turbines=None if who is None else [who],
+            timing=(start, end),
+            operating_state=state,
+        )
+        for i, (who, start, end, state) in enumerate(spec.operating_state_overrides)
+    ]
+    return [*issues, *conditions]

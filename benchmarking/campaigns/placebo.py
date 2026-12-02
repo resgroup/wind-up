@@ -142,7 +142,7 @@ def placebo_campaign(
         upgrade_timing=timing,
         candidate_references=[w for w in participating if w not in upgraded and w not in excluded],
         excluded_turbines=list(excluded),
-        upgrades=[],
+        changes=[],
         faults=list(faults) if faults is not None else [],
         layout=layout_from_coords(
             coords if coords is not None else hot_coords(participating),

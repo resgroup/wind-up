@@ -79,7 +79,7 @@ def probe_campaign(*, references: Sequence[str], northing: bool) -> SyntheticCam
         upgraded_turbines=[PROBE_TEST_WTG],
         upgrade_timing=CAMPAIGN_START,
         candidate_references=list(references),
-        upgrades=list(UPLIFT),
+        changes=list(UPLIFT),
         faults=[],
         layout=layout_from_coords(hot_coords(turbines), rotor_diameter_m=HOT_ROTOR_DIAMETER_M),
         north_offsets=None if northing else [],

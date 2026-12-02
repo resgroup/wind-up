@@ -36,7 +36,7 @@ def _measured(turbine: str = "T0", scada: pd.DataFrame | None = None, **override
 class TestTheFacts:
     def test_the_upgraded_turbines_share_one_upgrade(self) -> None:
         facts = campaign_facts(staggered_spec(), hourly_scada(), columns=HOT_COLUMNS)
-        upgrade = facts.upgrade(UPGRADE)
+        upgrade = facts.change(UPGRADE)
         assert list(upgrade.turbines) == ["T0", "T6"]
         assert upgrade.changeover("T0") == (utc("2019-06-01"), utc("2019-06-06"))
 
@@ -47,7 +47,7 @@ class TestTheFacts:
             "T5": [(utc("2018-03-01"), utc("2018-03-05"))],
         }
         facts = campaign_facts(staggered_spec(works=works), hourly_scada(), columns=HOT_COLUMNS)
-        (other,) = [u for u in facts.upgrades if u.name != UPGRADE]
+        (other,) = [u for u in facts.modifications if u.name != UPGRADE]
         assert list(other.turbines) == ["T5"]
         assert other.changeover("T5") == (utc("2018-03-01"), utc("2018-03-05"))
 
@@ -56,11 +56,11 @@ class TestTheFacts:
         spec = staggered_spec(works_reach_d={"T0": {window: 4.0}})
         assert upgrade_of(spec, "T0") != upgrade_of(spec, "T6")
         facts = campaign_facts(spec, hourly_scada(), columns=HOT_COLUMNS)
-        assert facts.upgrade(upgrade_of(spec, "T0")).reach_d == 4.0
+        assert facts.change(upgrade_of(spec, "T0")).reach_d == 4.0
 
     def test_a_shared_changeover_is_the_upgrades_date(self) -> None:
         spec = staggered_spec(upgrade_timing=utc("2019-07-01"), works={})
-        assert campaign_facts(spec, hourly_scada(), columns=HOT_COLUMNS).upgrade(UPGRADE).changeover("T0") == (
+        assert campaign_facts(spec, hourly_scada(), columns=HOT_COLUMNS).change(UPGRADE).changeover("T0") == (
             utc("2019-07-01"),
             utc("2019-07-01"),
         )
@@ -73,7 +73,7 @@ class TestTheFacts:
             analysis_period=(utc("2018-06-01"), utc("2020-01-01")),
             settling_time=pd.Timedelta(minutes=10),
         )
-        upgrade = campaign_facts(spec, hourly_scada(), columns=HOT_COLUMNS).upgrade(UPGRADE)
+        upgrade = campaign_facts(spec, hourly_scada(), columns=HOT_COLUMNS).change(UPGRADE)
         assert upgrade.settling_time == pd.Timedelta(minutes=10)
 
     def test_a_prepost_campaign_takes_no_settling_time(self) -> None:
@@ -96,7 +96,7 @@ class TestTheFacts:
     def test_a_toggle_schedule_states_its_cycle(self) -> None:
         schedule = ToggleSchedule(period=pd.Timedelta(hours=2), start=utc("2019-01-01"))
         spec = staggered_spec(upgrade_timing=schedule, works={}, analysis_period=(utc("2018-06-01"), utc("2020-01-01")))
-        upgrade = campaign_facts(spec, hourly_scada(), columns=HOT_COLUMNS).upgrade(UPGRADE)
+        upgrade = campaign_facts(spec, hourly_scada(), columns=HOT_COLUMNS).change(UPGRADE)
         assert upgrade.cycle == pd.Timedelta(hours=2)
 
     def test_reanalysis_is_carried_at_the_centroid(self) -> None:

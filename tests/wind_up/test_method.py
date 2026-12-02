@@ -22,7 +22,7 @@ def test_a_conforming_class_satisfies_the_method_protocol() -> None:
 
     method = FixedMethod()
     assert isinstance(method, Method)
-    (out,) = method.estimate(None, [AnalysisSpec(name="x", upgrade="u")])  # type: ignore[arg-type]
+    (out,) = method.estimate(None, [AnalysisSpec(name="x", changes="u")])  # type: ignore[arg-type]
     assert out.campaign_uplift == 0.0
 
 

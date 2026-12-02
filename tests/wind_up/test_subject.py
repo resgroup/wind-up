@@ -12,7 +12,8 @@ import pytest
 from benchmarking.synthetic import ToggleSchedule
 from tests.wind_up import facts_fixtures as ff
 from wind_up.analysis import AnalysisOutput, AnalysisSpec
-from wind_up.facts import NonTurbineMeasurement, Upgrade
+from wind_up.change import Change
+from wind_up.facts import NonTurbineMeasurement
 from wind_up.labels import Label
 from wind_up.method import MethodConfigurationError
 from wind_up.operating_state import (
@@ -235,7 +236,7 @@ class TestSubjectRecordsFromTheFacts:
     @staticmethod
     def _records(analysis: AnalysisSpec | None = None, **kwargs: object) -> SubjectRecords:
         facts = _subject_facts()
-        analysis = analysis or AnalysisSpec(name="a", upgrade="blades")
+        analysis = analysis or AnalysisSpec(name="a", changes="blades")
         kwargs.setdefault("span", (ff.at(0), None))
         return subject_records(facts, analysis, subject="T1", **kwargs)  # type: ignore[arg-type]
 
@@ -246,7 +247,7 @@ class TestSubjectRecordsFromTheFacts:
         assert records.reserve_references == []
 
     def test_n_references_keeps_the_rest_as_reserves(self) -> None:
-        analysis = AnalysisSpec(name="a", upgrade="blades", references=["T3", "T2", "T4"])
+        analysis = AnalysisSpec(name="a", changes="blades", references=["T3", "T2", "T4"])
         records = self._records(analysis, n_references=1)
         assert records.candidate_references == ["T3"]
         assert records.reserve_references == ["T2", "T4"]
@@ -265,8 +266,8 @@ class TestSubjectRecordsFromTheFacts:
 
     def test_records_inside_an_installation_window_are_not_valid(self) -> None:
         window = (ff.at(2), ff.at(3))
-        facts = _subject_facts(upgrades=[ff.permanent(installation_windows={"T1": [window]})])
-        records = subject_records(facts, AnalysisSpec(name="a", upgrade="blades"), subject="T1", span=(ff.at(0), None))
+        facts = _subject_facts(changes=[ff.permanent(installation_windows={"T1": [window]})])
+        records = subject_records(facts, AnalysisSpec(name="a", changes="blades"), subject="T1", span=(ff.at(0), None))
         valid = records.valid_for_uplift["T1"]
         assert not valid[(valid.index >= window[0]) & (valid.index < window[1])].any()
         assert valid[valid.index >= window[1]].all()
@@ -337,7 +338,7 @@ class _Fixed:
 class TestAnsweringAnalyses:
     @staticmethod
     def _answer(method: _Fixed, analysis: AnalysisSpec) -> AnalysisOutput:
-        facts = _subject_facts(upgrades=[ff.permanent(turbines=("T1", "T2"))])
+        facts = _subject_facts(changes=[ff.permanent(turbines=("T1", "T2"))])
         (out,) = answer_analyses(facts, [analysis], name=method.name, measure=method.measure)
         return out
 
@@ -349,30 +350,30 @@ class TestAnsweringAnalyses:
             seen.append(records)
             return method.measure(records)
 
-        facts = _subject_facts(upgrades=[ff.permanent(turbines=("T1", "T2"))])
-        answer_analyses(facts, [AnalysisSpec(name="a", upgrade="blades")], name="fixed", measure=measure)
+        facts = _subject_facts(changes=[ff.permanent(turbines=("T1", "T2"))])
+        answer_analyses(facts, [AnalysisSpec(name="a", changes="blades")], name="fixed", measure=measure)
         assert len(seen) == 2
         assert all(VALID_UPLIFT_COL in records.records.columns for records in seen)
 
     def test_one_subject_gives_its_uplift_and_sigma(self) -> None:
-        out = self._answer(_Fixed(0.03), AnalysisSpec(name="a", upgrade="blades", subjects=["T1"], report="campaign"))
+        out = self._answer(_Fixed(0.03), AnalysisSpec(name="a", changes="blades", subjects=["T1"], report="campaign"))
         assert out.campaign_uplift == 0.03
         assert out.campaign_sigma == 0.01
         assert out.warnings == ()
 
     def test_a_group_gives_the_energy_weighted_uplift_and_no_sigma(self) -> None:
-        out = self._answer(_Fixed(0.03), AnalysisSpec(name="a", upgrade="blades", report="campaign", combination="net"))
+        out = self._answer(_Fixed(0.03), AnalysisSpec(name="a", changes="blades", report="campaign", combination="net"))
         assert out.campaign_uplift == pytest.approx(0.03)
         assert np.isnan(out.campaign_sigma)
         assert [w.severity for w in out.warnings] == ["low"]
 
     def test_a_group_asked_for_another_combination_says_it_gives_the_net_uplift(self) -> None:
-        out = self._answer(_Fixed(0.03), AnalysisSpec(name="a", upgrade="blades", report="campaign"))
+        out = self._answer(_Fixed(0.03), AnalysisSpec(name="a", changes="blades", report="campaign"))
         assert out.campaign_uplift == pytest.approx(0.03)
         assert any(w.severity == "medium" and "cannot combine by 'inverse_variance'" in w.message for w in out.warnings)
 
     def test_an_unmeasured_subject_is_nan_with_its_reason(self) -> None:
-        out = self._answer(_Fixed(0.03, failing=("T1",)), AnalysisSpec(name="a", upgrade="blades", report="campaign"))
+        out = self._answer(_Fixed(0.03, failing=("T1",)), AnalysisSpec(name="a", changes="blades", report="campaign"))
         assert measurement_of(out, "T1") == "too few hours"
         measured = measurement_of(out, "T2")
         assert isinstance(measured, SubjectMeasurement)
@@ -380,17 +381,17 @@ class TestAnsweringAnalyses:
         assert list(measured.reference_uplifts["turbine"]) == ["T4"]  # type: ignore[index]
 
     def test_no_subject_measured_is_a_high_warning(self) -> None:
-        out = self._answer(_Fixed(0.03, failing=("T1",)), AnalysisSpec(name="a", upgrade="blades", subjects=["T1"]))
+        out = self._answer(_Fixed(0.03, failing=("T1",)), AnalysisSpec(name="a", changes="blades", subjects=["T1"]))
         assert np.isnan(out.campaign_uplift)
         assert any("measured none" in w.message for w in out.warnings)
         assert any("no AEP" in w.message for w in out.warnings)
 
     def test_only_the_aep_asked_for_gives_no_campaign_uplift(self) -> None:
-        out = self._answer(_Fixed(0.03), AnalysisSpec(name="a", upgrade="blades", subjects=["T1"], report="aep"))
+        out = self._answer(_Fixed(0.03), AnalysisSpec(name="a", changes="blades", subjects=["T1"], report="aep"))
         assert np.isnan(out.campaign_uplift)
 
     def test_a_measured_nan_is_a_measurement(self) -> None:
-        out = self._answer(_Fixed(float("nan")), AnalysisSpec(name="a", upgrade="blades", subjects=["T1"]))
+        out = self._answer(_Fixed(float("nan")), AnalysisSpec(name="a", changes="blades", subjects=["T1"]))
         measured = measurement_of(out, "T1")
         assert isinstance(measured, SubjectMeasurement)
         assert np.isnan(measured.p50_overall)
@@ -398,31 +399,31 @@ class TestAnsweringAnalyses:
 
     def test_a_measurement_reference_is_left_out_with_a_warning(self) -> None:
         lidar = NonTurbineMeasurement(name="LiDAR", latitude=57.5, longitude=-3.0, records=pd.DataFrame())
-        facts = _subject_facts(upgrades=[ff.permanent(turbines=("T1", "T2"))], non_turbine_measurements=[lidar])
-        analysis = AnalysisSpec(name="a", upgrade="blades", subjects=["T1"], references=["T3", "LiDAR"])
+        facts = _subject_facts(changes=[ff.permanent(turbines=("T1", "T2"))], non_turbine_measurements=[lidar])
+        analysis = AnalysisSpec(name="a", changes="blades", subjects=["T1"], references=["T3", "LiDAR"])
         (out,) = answer_analyses(facts, [analysis], name="fixed", measure=_Fixed(0.03).measure)
         assert any(w.severity == "medium" and "LiDAR" in w.message for w in out.warnings)
 
     def test_the_no_aep_uplift_warning_is_raised_once_per_call(self) -> None:
-        facts = _subject_facts(upgrades=[ff.permanent(turbines=("T1", "T2"))])
+        facts = _subject_facts(changes=[ff.permanent(turbines=("T1", "T2"))])
         analyses = [
-            AnalysisSpec(name="a", upgrade="blades", subjects=["T1"], report="campaign"),
-            AnalysisSpec(name="b", upgrade="blades", subjects=["T1"]),
-            AnalysisSpec(name="c", upgrade="blades", subjects=["T2"]),
+            AnalysisSpec(name="a", changes="blades", subjects=["T1"], report="campaign"),
+            AnalysisSpec(name="b", changes="blades", subjects=["T1"]),
+            AnalysisSpec(name="c", changes="blades", subjects=["T2"]),
         ]
         outs = answer_analyses(facts, analyses, name="fixed", measure=_Fixed(0.03).measure)
         warned = [sum("no AEP uplift" in w.message for w in out.warnings) for out in outs]
         assert warned == [0, 1, 0]
 
     def test_a_turbine_not_a_subject_raises(self) -> None:
-        out = self._answer(_Fixed(0.03), AnalysisSpec(name="a", upgrade="blades", subjects=["T1"]))
+        out = self._answer(_Fixed(0.03), AnalysisSpec(name="a", changes="blades", subjects=["T1"]))
         with pytest.raises(KeyError, match="T3"):
             measurement_of(out, "T3")
 
     def test_labels_are_refused(self) -> None:
         frame = ff.records().assign(flag=False)
         facts = _subject_facts(frame=frame, labels=[Label(name="x", column="flag")])
-        analysis = AnalysisSpec(name="a", upgrade="blades", subjects=["T1"], exclude_labels=["x"])
+        analysis = AnalysisSpec(name="a", changes="blades", subjects=["T1"], exclude_labels=["x"])
         with pytest.raises(MethodConfigurationError, match="labels"):
             answer_analyses(facts, [analysis], name="fixed", measure=_Fixed(0.0).measure)  # type: ignore[arg-type]
 
@@ -433,7 +434,7 @@ class TestAnsweringAnalyses:
 
         facts = _subject_facts()
         with pytest.raises(MethodConfigurationError):
-            answer_analyses(facts, [AnalysisSpec(name="a", upgrade="blades")], name="m", measure=measure)  # type: ignore[arg-type]
+            answer_analyses(facts, [AnalysisSpec(name="a", changes="blades")], name="m", measure=measure)  # type: ignore[arg-type]
 
 
 class _Unlabelled(_Fixed):
@@ -442,7 +443,7 @@ class _Unlabelled(_Fixed):
 
 
 def test_a_subject_without_labeled_rows_has_no_energy_and_a_group_of_them_no_uplift() -> None:
-    out = TestAnsweringAnalyses._answer(_Unlabelled(0.03), AnalysisSpec(name="a", upgrade="blades"))  # noqa: SLF001
+    out = TestAnsweringAnalyses._answer(_Unlabelled(0.03), AnalysisSpec(name="a", changes="blades"))  # noqa: SLF001
     assert out.per_turbine["actual_energy"].isna().all()  # type: ignore[index]
     assert np.isnan(out.campaign_uplift)
 
@@ -459,9 +460,9 @@ def test_select_skips_a_turbine_without_records() -> None:
 
 
 def test_placebo_timing_is_refused_by_methods_that_do_not_measure_placebos() -> None:
-    upgrade = Upgrade(name="control", turbines=["T1"], timing=ff.toggle_frame())
-    facts = _subject_facts(upgrades=[upgrade])
-    analysis = AnalysisSpec(name="a", upgrade="control", subjects=["T1"], placebo_timing={"T3": ff.toggle_frame()})
+    upgrade = Change(name="control", kind="modification", turbines=["T1"], timing=ff.toggle_frame())
+    facts = _subject_facts(changes=[upgrade])
+    analysis = AnalysisSpec(name="a", changes="control", subjects=["T1"], placebo_timing={"T3": ff.toggle_frame()})
     with pytest.raises(MethodConfigurationError, match="placebo"):
         answer_analyses(facts, [analysis], name="fixed", measure=_Fixed(0.0).measure)  # type: ignore[arg-type]
 

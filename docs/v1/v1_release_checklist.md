@@ -109,14 +109,14 @@ exactly.
 
 What the interface could not express, each found by doing it:
 
-- [x] **The analysed campaign is shorter than the toggle signal.** Now an `upgrade_state_overrides`
-      entry setting every turbine to neither before 2026-01-07. The toggle frame has on and
+- [x] **The analysed campaign is shorter than the toggle signal.** Now the modification's first phase,
+      neither until 2026-01-07, then the toggle frame. The toggle frame has on and
       off records from 2025-11-05 but the analysis starts 2026-01-07. The script cut the data
       and the frame by hand; the campaign window is a fact and belongs on the input.
-- [x] **Settling time has nowhere to go.** Now `Upgrade.settling_time`. The script blanked the first record after each change
+- [x] **Settling time has nowhere to go.** Now `Change.settling_time`. The script blanked the first record after each change
       in the toggle frame. It is a fact of the campaign (already listed above); a method then
       applies it or says it cannot.
-- [x] **Toggle cycle and datum were stated on the method.** Now `Upgrade.toggle_cycle` and
+- [x] **Toggle cycle and datum were stated on the method.** Now `Change.toggle_cycle` and
       `toggle_datum`, checked against the frame's own cycle when both are given.
 - [x] **A declared reference the method cannot use is dropped silently.** Now an analysis may name
       a non-turbine measurement as a reference; a method that compares turbines gives a medium

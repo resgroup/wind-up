@@ -277,7 +277,7 @@ def test_rollout_campaign_declares_works_and_leaves_the_span_to_the_selector() -
     assert campaign.analysis_period is None
     assert set(campaign.candidate_references) == set(site.coords) - set(draw.trial) - site.excluded
     assert campaign.north_offsets is None
-    assert campaign.upgrades == [aeroup_upgrade(1.0)]
+    assert campaign.changes == [aeroup_upgrade(1.0)]
     # rollout works after the data end are not declared, nor injected
     end = draw.data_end(12)
     assert all(start < end for windows in campaign.works.values() for start, _ in windows)
@@ -286,7 +286,7 @@ def test_rollout_campaign_declares_works_and_leaves_the_span_to_the_selector() -
 
 def test_a_zero_multiplier_injects_nothing() -> None:
     draw = draw_rollout(hot_site(), seed=2, full_rollout=True)
-    assert rollout_campaign(draw, multiplier=0.0, post_months=6).upgrades == []
+    assert rollout_campaign(draw, multiplier=0.0, post_months=6).changes == []
 
 
 @pytest.mark.parametrize("post_months", [1, 2, 3, 6, 9, 12])
@@ -318,7 +318,7 @@ def test_other_upgraded_turbines_are_injected_from_their_own_works_end() -> None
         upgraded_turbines=["T01"],
         upgrade_timing=None,
         candidate_references=["T02", "T03"],
-        upgrades=[aeroup_upgrade(1.0)],
+        changes=[aeroup_upgrade(1.0)],
         layout=layout_from_coords(coords, rotor_diameter_m=82.0),
         north_offsets=None,
         rated_power_kw=2300.0,

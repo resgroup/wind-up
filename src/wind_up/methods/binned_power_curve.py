@@ -5,7 +5,7 @@ analysis's subjects against its references, then combines each subject's test-re
 with v0's ``combine_results``. The run is configured from three places:
 
 * the facts: the turbines and their positions, the non-turbine measurements, the reanalysis
-  nodes, the north offsets, the exclusions and installation windows, the upgrade's timing and
+  nodes, the north offsets, the exclusions and installation windows, the modification's timing and
   settling time, and the timebase;
 * the analysis: its subjects and references, its period and which uplift it reports (an AEP
   uplift turns on v0's long-term distribution, a campaign uplift turns it off; both is two runs);
@@ -40,11 +40,12 @@ from wind_up.analysis import (
     subjects_only,
 )
 from wind_up.analysis_warnings import AnalysisWarning
-from wind_up.labels import NEITHER, OFF, ON, UPLIFT
+from wind_up.change import DATA_ISSUE, OPERATING_CONDITION
+from wind_up.labels import OFF, ON, UPLIFT
 from wind_up.layout import LATITUDE_COL, LONGITUDE_COL, NAME_COL, ROTOR_DIAMETER_COL
 from wind_up.method import MethodConfigurationError
 from wind_up.subject import NOT_MEASURED, PLACEBO_NOT_MEASURED
-from wind_up.toggle import ToggleSchedule, build_toggle_df
+from wind_up.toggle import ToggleSchedule, build_toggle_df, is_toggle
 from wind_up_v0.combine_results import _calculate_total_uplift_of_turbine_group, combine_results
 from wind_up_v0.constants import TIMESTAMP_COL, DataColumns
 from wind_up_v0.interface import AssessmentInputs
@@ -56,7 +57,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     from wind_up.analysis import AnalysisSpec
-    from wind_up.facts import Upgrade, WindFarmFacts
+    from wind_up.change import Change
+    from wind_up.facts import WindFarmFacts
     from wind_up.schema import ColumnSchema
 
 # v0's configuration fields the facts and the analysis set.
@@ -337,8 +339,8 @@ class BinnedPowerCurveMethod:
         The combination is the reason instead when v0 cannot combine the results.
         """
         cfg = self._config(facts, analysis, use_lt_distribution=use_lt_distribution)
-        upgrade = facts.upgrade(analysis.upgrade)
-        records = self._records(facts, analysis, upgrade=upgrade, first=cfg.upgrade_first_dt_utc_start)
+        modification = facts.measured(analysis)
+        records = self._records(facts, analysis, first=cfg.upgrade_first_dt_utc_start)
         plot_cfg = PlotConfig(
             show_plots=False,
             save_plots=self.save_plots,
@@ -351,7 +353,7 @@ class BinnedPowerCurveMethod:
             scada_df=records,
             metadata_df=_metadata(facts),
             toggle_df=_toggle_frame(
-                upgrade,
+                modification,
                 index=pd.DatetimeIndex(records.index.unique()).sort_values(),
                 turbines=facts.turbine_names,
                 placebo=analysis.placebo_timing,
@@ -379,7 +381,7 @@ class BinnedPowerCurveMethod:
 
     def _config(self, facts: WindFarmFacts, analysis: AnalysisSpec, *, use_lt_distribution: bool) -> WindUpConfig:
         """Return v0's configuration for one run of ``analysis``."""
-        upgrade = facts.upgrade(analysis.upgrade)
+        modification = facts.measured(analysis)
         subjects = facts.subjects_of(analysis)
         turbines = _turbines(facts, turbine_type=self.turbine_type)
         by_name = {t.name: t for t in turbines}
@@ -388,7 +390,7 @@ class BinnedPowerCurveMethod:
         timebase = facts.timebase
         start, end = analysis.period
         last = (end - timebase) if end is not None else index.max()
-        first = _upgrade_first(upgrade, subjects=subjects, index=index, start=start)
+        first = _upgrade_first(modification, subjects=subjects, index=index, start=start)
         out_root = Path(self.out_dir) if self.out_dir is not None else Path(tempfile.mkdtemp(prefix="v0_"))
         suffix = "" if len(analysis.report) == 1 else ("_aep" if use_lt_distribution else "_campaign")
         cfg: dict[str, Any] = {
@@ -408,22 +410,21 @@ class BinnedPowerCurveMethod:
                 (t, pd.Timestamp(when), float(offset)) for t, when, offset in facts.north_offsets
             ],
         }
-        if upgrade.mode == "toggle":
+        if modification.mode == "toggle":
+            _check_one_toggle(modification)
             cfg["toggle"] = {
-                "name": upgrade.name,
+                "name": modification.name,
                 **self.options.get("toggle", {}),
-                "toggle_file_per_turbine": _per_turbine_toggle(upgrade, analysis=analysis),
-                "placebo_toggle_wtgs": _v0_placebo(upgrade, analysis=analysis, references=references),
+                "toggle_file_per_turbine": _per_turbine_toggle(modification, analysis=analysis),
+                "placebo_toggle_wtgs": _v0_placebo(modification, analysis=analysis, references=references),
                 "toggle_filename": "not_used",
-                "toggle_change_settling_filter_seconds": int(upgrade.settling_time.total_seconds()),
+                "toggle_change_settling_filter_seconds": int(modification.settling_time.total_seconds()),
             }
         _derive_dates(cfg, period_start=start, use_lt_distribution=use_lt_distribution)
         cfg["out_dir"].mkdir(parents=True, exist_ok=True)
         return WindUpConfig.model_validate(cfg)
 
-    def _records(
-        self, facts: WindFarmFacts, analysis: AnalysisSpec, *, upgrade: Upgrade, first: pd.Timestamp
-    ) -> pd.DataFrame:
+    def _records(self, facts: WindFarmFacts, analysis: AnalysisSpec, *, first: pd.Timestamp) -> pd.DataFrame:
         """Return the facts' records in v0's columns, with ``exclude_row`` flagging what v0 must leave out.
 
         The analyst's label columns and the site state column are left out: v0 reads them through
@@ -432,7 +433,6 @@ class BinnedPowerCurveMethod:
         exclude = _excluded_records(
             facts,
             analysis,
-            upgrade=upgrade,
             first=first,
             analysis_labels=self.analysis_label_stage == "preprocessing",
         )
@@ -487,7 +487,7 @@ def _group_total(measured: pd.DataFrame) -> tuple[float, float]:
 
 
 def _actual_energy(pairs: pd.DataFrame) -> float:
-    """Return a subject's energy with the upgrade on, in kWh: its pairs' mean power times valid hours, averaged."""
+    """Return a subject's energy with the modification on, in kWh: its pairs' mean power times valid hours, averaged."""
     if "mean_power_post" not in pairs.columns:
         return float("nan")
     return float((pairs["mean_power_post"] * pairs["pp_valid_hours_post"]).mean())
@@ -556,79 +556,101 @@ def _metadata(facts: WindFarmFacts) -> pd.DataFrame:
 
 
 def _exclusion_periods(facts: WindFarmFacts) -> list[tuple[str, pd.Timestamp, pd.Timestamp]]:
-    """Return v0's exclusion periods: the facts' exclusions, then every installation window."""
-    periods = [("ALL" if who is None else who, pd.Timestamp(a), pd.Timestamp(b)) for who, a, b in facts.exclusions]
-    for upgrade in facts.upgrades:
-        for turbine, windows in upgrade.installation_windows.items():
+    """Return v0's exclusion periods: the data issues whose records read as missing, then every installation window."""
+    periods = [
+        ("ALL" if who is None else who, pd.Timestamp(a), pd.Timestamp(b))
+        for change in facts.changes
+        if change.kind == DATA_ISSUE and change.missing
+        for who, a, b in change.declared_windows()
+    ]
+    for modification in facts.modifications:
+        for turbine, windows in modification.installation_windows.items():
             periods.extend((turbine, a, b) for a, b in windows if b > a)
     return periods
 
 
 def _upgrade_first(
-    upgrade: Upgrade, *, subjects: Sequence[str], index: pd.DatetimeIndex, start: pd.Timestamp | None
+    modification: Change, *, subjects: Sequence[str], index: pd.DatetimeIndex, start: pd.Timestamp | None
 ) -> pd.Timestamp:
     """Return v0's first upgraded timestamp: the end of a permanent changeover, or a toggle's first stated record.
 
     A toggle's first record in the on or off state within the period and each subject's own
-    signal span, over the subjects. Raises when the subjects of a permanent upgrade change over at different times.
+    signal span, over the subjects. Raises when the subjects of a permanent modification change over at different times.
     """
-    if upgrade.mode != "toggle":
-        ends = {upgrade.changeover(s)[1] for s in subjects}
+    if modification.mode != "toggle":
+        try:
+            ends = {modification.changeover(s)[1] for s in subjects}
+        except ValueError as error:
+            msg = f"v0 runs one changeover from off to on: {error}"
+            raise MethodConfigurationError(msg) from error
         if len(ends) > 1:
             msg = f"v0 runs one changeover; subjects {list(subjects)} change over at {sorted(ends)}"
             raise MethodConfigurationError(msg)
         return next(iter(ends))
     firsts = []
     for subject in subjects:
-        signal_start = upgrade.signal_span(turbine=subject)[0]
+        signal_start = modification.signal_span(turbine=subject)[0]
         earliest = max(t for t in (start, signal_start, index.min()) if t is not None)
         within = index[index >= earliest]
-        stated = within[np.isin(upgrade.states(within, turbine=subject), [ON, OFF])]
+        stated = within[np.isin(modification.states(within, turbine=subject), [ON, OFF])]
         if len(stated):
             firsts.append(stated.min())
     if not firsts:
-        msg = f"upgrade {upgrade.name!r} states no on or off record for {list(subjects)} within the period"
+        msg = f"modification {modification.name!r} states no on or off record for {list(subjects)} within the period"
         raise ValueError(msg)
     return min(firsts)
 
 
-def _per_turbine_toggle(upgrade: Upgrade, *, analysis: AnalysisSpec) -> bool:
+def _per_turbine_toggle(modification: Change, *, analysis: AnalysisSpec) -> bool:
     """Return whether v0 reads a toggle frame per turbine: for frames per turbine or a placebo."""
-    return upgrade.mode == "toggle" and (upgrade.per_turbine or bool(analysis.placebo_timing))
+    return modification.mode == "toggle" and (modification.per_turbine or bool(analysis.placebo_timing))
 
 
-def _v0_placebo(upgrade: Upgrade, *, analysis: AnalysisSpec, references: Sequence[str]) -> list[str]:
-    """Return v0's placebo turbines: with a toggle frame per turbine, every reference the upgrade does not toggle.
+def _v0_placebo(modification: Change, *, analysis: AnalysisSpec, references: Sequence[str]) -> list[str]:
+    """Return v0's placebo turbines: with a toggle frame per turbine, every reference the modification does not toggle.
 
     v0 keeps all of a placebo turbine's records as a reference, as it does every reference's with
     one shared toggle frame.
     """
-    if not _per_turbine_toggle(upgrade, analysis=analysis):
+    if not _per_turbine_toggle(modification, analysis=analysis):
         return []
-    return [r for r in references if r not in upgrade.turbines]
+    return [r for r in references if not modification.affects(r)]
+
+
+def _check_one_toggle(modification: Change) -> None:
+    """Raise unless each turbine's toggle is its last phase: v0 reads one toggle running to the end of the records."""
+    for turbine in modification.turbines or ():
+        phases = modification.phases(turbine)
+        toggles = [i for i, (_, state) in enumerate(phases) if is_toggle(state)]
+        if toggles and toggles != [len(phases) - 1]:
+            msg = (
+                f"v0 reads one toggle running to the end of the records; modification {modification.name!r} gives "
+                f"{turbine!r} a phase after its toggle, or more than one toggle"
+            )
+            raise MethodConfigurationError(msg)
 
 
 def _toggle_frame(
-    upgrade: Upgrade,
+    modification: Change,
     *,
     index: pd.DatetimeIndex,
     turbines: Sequence[str],
     placebo: Mapping[str, ToggleSchedule | pd.DataFrame] | None = None,
     borrowed_from: str | None = None,
 ) -> pd.DataFrame | None:
-    """Return the toggle frame v0 reads: the upgrade's own frame, or one built from its schedule.
+    """Return the toggle frame v0 reads: the modification's own frame, or one built from its schedule.
 
     With a frame per turbine or a placebo, v0's frame is indexed by turbine and timestamp over
-    ``turbines``: a turbine the upgrade toggles has its own timing, a placebo turbine its placebo
-    timing, and every other turbine the timing of ``borrowed_from``, a turbine the upgrade toggles,
+    ``turbines``: a turbine the modification toggles has its own timing, a placebo turbine its placebo
+    timing, and every other turbine the timing of ``borrowed_from``, a turbine the modification toggles,
     as v0 tests a reference against a shared toggle.
     """
-    if upgrade.mode != "toggle":
+    if modification.mode != "toggle":
         return None
-    if not upgrade.per_turbine and not placebo:
-        return _as_frame(upgrade.timing, index=index)  # type: ignore[arg-type]
-    own = {t: upgrade.toggle_timing(t) for t in upgrade.turbines} | dict(placebo or {})
-    borrowed = upgrade.toggle_timing(borrowed_from or upgrade.turbines[0])
+    if not modification.per_turbine and not placebo:
+        return _as_frame(modification.toggle_timing(modification.turbines[0]), index=index)  # type: ignore[index]
+    own = {t: modification.toggle_timing(t) for t in modification.turbines or ()} | dict(placebo or {})
+    borrowed = modification.toggle_timing(borrowed_from or modification.turbines[0])  # type: ignore[index]
     frames = {t: _as_frame(own.get(t, borrowed), index=index) for t in turbines}
     return pd.concat(frames, names=[DataColumns.turbine_name, TIMESTAMP_COL])
 
@@ -661,14 +683,14 @@ def _comparison_exclusions(facts: WindFarmFacts, analysis: AnalysisSpec) -> dict
 
 
 def _excluded_records(
-    facts: WindFarmFacts, analysis: AnalysisSpec, *, upgrade: Upgrade, first: pd.Timestamp, analysis_labels: bool
+    facts: WindFarmFacts, analysis: AnalysisSpec, *, first: pd.Timestamp, analysis_labels: bool
 ) -> np.ndarray:
     """Return a mask over the facts' records of those v0 must leave out.
 
-    A record a label withholds from the uplift; one whose site state is not valid for uplift; one
-    inside an operating state override; with ``analysis_labels``, a subject's record the analysis's
-    labels leave out; and, from the first upgraded timestamp, a record of a turbine an override puts
-    in neither upgrade state.
+    A record a label or a data issue withholds from the uplift; one whose site state is not valid
+    for uplift; one inside an operating condition; with ``analysis_labels``, a subject's record the
+    analysis's labels leave out; and, from the first upgraded timestamp, a record of a turbine in a
+    spell of neither state of a modification.
     """
     records = facts.records
     index = pd.DatetimeIndex(records.index)
@@ -681,17 +703,17 @@ def _excluded_records(
     if config.site_state_column is not None:
         not_uplift = [name for name, validity in config.validity().items() if not validity.uplift]
         exclude |= records[config.site_state_column].isin(not_uplift).to_numpy()
-    for who, a, b, _ in facts.operating_state_overrides:
-        exclude |= _in_window(index, a, b) & ((turbines == who) if who is not None else True)
+    for change in facts.changes:
+        if change.kind == OPERATING_CONDITION or (change.kind == DATA_ISSUE and UPLIFT in change.withholds):
+            for who, a, b in change.declared_windows():
+                exclude |= _in_window(index, a, b) & ((turbines == who) if who is not None else True)
     if analysis_labels:
         exclude |= _left_out_by_analysis(facts, analysis)
-    for override in facts.upgrades:
-        for who, a, b, state in override.upgrade_state_overrides:
-            if state == NEITHER and b > first:
-                exclude |= _in_window(index, max(a, first), b) & ((turbines == who) if who is not None else True)
-            elif state != NEITHER and override is upgrade:
-                msg = f"v0 cannot take the override of upgrade {upgrade.name!r} to {state!r}; it reads one timing"
-                raise MethodConfigurationError(msg)
+    for other in facts.modifications:
+        for who in facts.turbine_names:
+            for a, b in other.neither_windows(who):
+                if b > first:
+                    exclude |= _in_window(index, max(a, first), b) & (turbines == who)
     return exclude
 
 
@@ -703,9 +725,9 @@ def _in_window(index: pd.DatetimeIndex, start: pd.Timestamp, end: pd.Timestamp) 
 def _derive_dates(cfg: dict[str, Any], *, period_start: pd.Timestamp | None, use_lt_distribution: bool) -> None:
     """Fill v0's dates not given, as v0's YAML loader works them out from its ``years_*`` fields.
 
-    A toggle's analysis starts at its first upgraded timestamp. A permanent upgrade's pre period
+    A toggle's analysis starts at its first upgraded timestamp. A permanent modification's pre period
     ends ``years_offset_for_pre_period`` years before the analysis does, at latest a period before
-    the upgrade, and starts that many years before the upgrade; an analysis period starting later
+    the modification, and starts that many years before the modification; an analysis period starting later
     raises. The long-term period ends a week before a toggle starts, or with the pre
     period, and lasts ``years_for_lt_distribution`` years; the detrend period ends with it, or with
     the analysis for a toggle detrended on its off records, and lasts ``years_for_detrend`` years.
@@ -738,7 +760,7 @@ def _derive_dates(cfg: dict[str, Any], *, period_start: pd.Timestamp | None, use
         if "prepost" not in cfg:
             years = cfg.get("years_offset_for_pre_period")
             if years is None:
-                msg = "v0 needs the option years_offset_for_pre_period, or prepost, for a permanent upgrade"
+                msg = "v0 needs the option years_offset_for_pre_period, or prepost, for a permanent modification"
                 raise MethodConfigurationError(msg)
             pre_last = analysis_last - pd.DateOffset(years=years)
             pre_last = min(pre_last, upgrade_first - pd.Timedelta(seconds=cfg["timebase_s"]))

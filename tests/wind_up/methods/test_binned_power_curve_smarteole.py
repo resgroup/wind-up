@@ -11,7 +11,8 @@ from examples.smarteole_utils import DERATED, SmartEoleExtractor
 from tests.conftest import TEST_DATA_FLD
 from tests.test_smarteole import _prep_results
 from wind_up.analysis import AnalysisSpec
-from wind_up.facts import Reanalysis, Upgrade, WindFarmFacts
+from wind_up.change import Change
+from wind_up.facts import Reanalysis, WindFarmFacts
 from wind_up.methods.binned_power_curve import BinnedPowerCurveMethod
 from wind_up.schema import ColumnSchema
 
@@ -77,8 +78,9 @@ def smarteole_facts() -> tuple[WindFarmFacts, AnalysisSpec]:
         columns=COLUMNS,
         timebase=TIMEBASE,
         turbines=turbines,
-        upgrades=[
-            Upgrade(
+        changes=[
+            Change(
+                kind="modification",
                 name="wake steering",
                 turbines=["SMV6", "SMV5"],
                 timing=toggle,
@@ -90,7 +92,7 @@ def smarteole_facts() -> tuple[WindFarmFacts, AnalysisSpec]:
     )
     analysis = AnalysisSpec(
         name="smarteole_example",
-        upgrade="wake steering",
+        changes="wake steering",
         subjects=["SMV6", "SMV5"],
         references=["SMV7"],
         period=(FIRST, END),

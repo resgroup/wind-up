@@ -16,7 +16,8 @@ from wind_up.analysis import (
     combine_placebos,
     combine_subjects,
 )
-from wind_up.facts import NonTurbineMeasurement, Reanalysis, Upgrade, WindFarmFacts
+from wind_up.change import Change
+from wind_up.facts import NonTurbineMeasurement, Reanalysis, WindFarmFacts
 from wind_up.farm import FarmUplift, TurbineUplift, farm_uplift
 from wind_up.labels import Label
 from wind_up.method import MethodConfigurationError
@@ -28,6 +29,7 @@ _v0_paths.install()
 __all__ = [
     "AnalysisOutput",
     "AnalysisSpec",
+    "Change",
     "CombinedUplift",
     "FarmUplift",
     "Label",
@@ -35,7 +37,6 @@ __all__ = [
     "NonTurbineMeasurement",
     "Reanalysis",
     "TurbineUplift",
-    "Upgrade",
     "WindFarmFacts",
     "__version__",
     "combine",

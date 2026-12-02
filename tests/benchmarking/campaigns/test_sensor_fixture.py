@@ -109,7 +109,7 @@ class TestFixtureCampaign:
     def test_no_upgrade_is_injected_so_the_truth_is_exactly_zero(self, mode: str) -> None:
         """A placebo bed: any movement in the estimate is unambiguously the fault's doing."""
         for arm in fixture_arms(mode):
-            assert fixture_campaign(mode, arm=arm).upgrades == [], arm.name
+            assert fixture_campaign(mode, arm=arm).changes == [], arm.name
 
     @pytest.mark.parametrize("mode", MODES)
     def test_the_arms_fault_reaches_the_campaign(self, mode: str) -> None:

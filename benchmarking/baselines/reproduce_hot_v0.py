@@ -35,7 +35,8 @@ import yaml
 from benchmarking.baselines.dump_hot_v0_inputs import STEER_TABLE, STEERING_USED_LABEL
 from benchmarking.synthetic.sources.hill_of_towie import hill_of_towie_fields
 from wind_up.analysis import AnalysisSpec
-from wind_up.facts import NonTurbineMeasurement, Reanalysis, Upgrade, WindFarmFacts
+from wind_up.change import Change
+from wind_up.facts import NonTurbineMeasurement, Reanalysis, WindFarmFacts
 from wind_up.labels import Label
 from wind_up.methods.binned_power_curve import BinnedPowerCurveMethod
 from wind_up.schema import ColumnSchema
@@ -108,8 +109,17 @@ def _reanalysis(inputs: Path) -> list[Reanalysis]:
     ]
 
 
-def _exclusions(rows: list) -> list[tuple]:
-    return [(None if who == "ALL" else who, utc(a), utc(b)) for who, a, b in rows]
+def _exclusions(rows: list) -> list[Change]:
+    return [
+        Change(
+            name=f"exclusion {i}",
+            kind="data_issue",
+            turbines=None if who == "ALL" else [who],
+            timing=(utc(a), utc(b)),
+            withholds="all",
+        )
+        for i, (who, a, b) in enumerate(rows)
+    ]
 
 
 def _north_offsets(rows: list) -> list[tuple]:
@@ -150,8 +160,10 @@ def t13(inputs: Path, *, hot_repo: Path, out: Path, config_only: bool) -> None:
         columns=COLUMNS,
         timebase=TIMEBASE,
         turbines=_turbines(inputs),
-        upgrades=[Upgrade(name="AeroUp", turbines=["T13"], timing=utc(raw["upgrade_first_dt_utc_start"]))],
-        exclusions=_exclusions(raw["exclusion_periods_utc"]),
+        changes=[
+            Change(name="AeroUp", kind="modification", turbines=["T13"], timing=utc(raw["upgrade_first_dt_utc_start"])),
+            *_exclusions(raw["exclusion_periods_utc"]),
+        ],
         north_offsets=_north_offsets(
             yaml.safe_load((cfg / "northing/optimized_northing_corrections.yaml").read_text())
         ),
@@ -159,7 +171,7 @@ def t13(inputs: Path, *, hot_repo: Path, out: Path, config_only: bool) -> None:
     )
     analysis = AnalysisSpec(
         name=raw["assessment_name"],
-        upgrade="AeroUp",
+        changes="AeroUp",
         subjects=["T13"],
         references=raw["ref_wtgs"],
         period=(None, utc(raw["analysis_last_dt_utc_start"]) + TIMEBASE),
@@ -210,9 +222,8 @@ def dy(inputs: Path, *, hot_repo: Path, out: Path, which: set[str], config_only:
         )
     steers = pd.read_csv(inputs / STEER_TABLE)
     timing = {
-        "timing": toggle,
+        "timing": [(toggle.index.min(), "neither"), (utc(raw["upgrade_first_dt_utc_start"]), toggle)],
         "settling_time": pd.Timedelta(seconds=raw["toggle"]["toggle_change_settling_filter_seconds"]),
-        "upgrade_state_overrides": [(None, toggle.index.min(), utc(raw["upgrade_first_dt_utc_start"]), "neither")],
     }
     controlled = [t for t in raw["test_wtgs"] if t != "T07"]
     steered = sorted({*steers["upwind_wtg"], *steers["downwind_wtg"]})
@@ -221,11 +232,11 @@ def dy(inputs: Path, *, hot_repo: Path, out: Path, which: set[str], config_only:
         columns=COLUMNS,
         timebase=TIMEBASE,
         turbines=_turbines(inputs),
-        upgrades=[
-            Upgrade(name="dynamic yaw", turbines=controlled, **timing),
-            Upgrade(name="wake steering", turbines=steered, **timing),
+        changes=[
+            Change(name="dynamic yaw", kind="modification", turbines=controlled, **timing),
+            Change(name="wake steering", kind="modification", turbines=steered, **timing),
+            *_exclusions(yaml.safe_load((cfg / "exclusion_periods/HOT_DY.yaml").read_text())),
         ],
-        exclusions=_exclusions(yaml.safe_load((cfg / "exclusion_periods/HOT_DY.yaml").read_text())),
         labels=[Label(name=STEERING_USED_LABEL, column=STEERING_USED_LABEL)],
         north_offsets=_north_offsets(
             yaml.safe_load((cfg / "northing_corrections/HOT_DY_Design_northing.yaml").read_text())
@@ -262,7 +273,7 @@ def dy(inputs: Path, *, hot_repo: Path, out: Path, which: set[str], config_only:
     if "cc" in which:
         cc = AnalysisSpec(
             name="HOT_dynamic_yaw_CC_only",
-            upgrade="dynamic yaw",
+            changes="dynamic yaw",
             subjects=controlled,
             references=references,
             exclude_labels=[STEERING_USED_LABEL],
@@ -281,7 +292,7 @@ def dy(inputs: Path, *, hot_repo: Path, out: Path, which: set[str], config_only:
             analyses = [
                 AnalysisSpec(
                     name=f"{steer.upwind_wtg}_{steer.downwind_wtg}_{ref}",
-                    upgrade="wake steering",
+                    changes="wake steering",
                     subjects=subjects,
                     references=[ref],
                     period=(None, end),
