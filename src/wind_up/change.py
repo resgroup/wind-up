@@ -435,8 +435,8 @@ class Change:
         frames = self._frames()
         if frames:
             return EPOCH.tz_localize(pd.DatetimeIndex(frames[0][1].index).tz)
-        start = self.signal_span()[0]
-        return first_record if start is None else start
+        starts = [t.start for _, _, t in self._toggle_phases() if isinstance(t, ToggleSchedule) and t.start is not None]
+        return min(starts) if starts else first_record
 
     def warnings(self) -> tuple[AnalysisWarning, ...]:
         """Return a medium warning for each toggle frame whose switches do not fit the cycle and datum.
@@ -716,8 +716,8 @@ def _signal_span(start: pd.Timestamp | None, end: pd.Timestamp | None, *, timing
     None for a frame with no such record in the phase.
     """
     if isinstance(timing, ToggleSchedule):
-        first = timing.start if timing.start is not None else start
-        return first, None if end is None else end - TICK
+        starts = [t for t in (timing.start, start) if t is not None]
+        return (max(starts) if starts else None), None if end is None else end - TICK
     times = pd.DatetimeIndex(timing.index)
     flagged = times[(timing["toggle_on"] | timing["toggle_off"]).to_numpy(dtype=bool) & _between(times, start, end)]
     if not len(flagged):

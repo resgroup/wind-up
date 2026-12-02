@@ -812,6 +812,8 @@ def test_a_data_issue_withholding_everything_reads_as_missing() -> None:
     inside = (labels.index >= at(1)) & (labels.index < at(2))
     assert set(labels.loc[inside, STATE_COL]) == {MISSING}
     assert labels.loc[~inside, VALID_UPLIFT_COL].all()
+    assert set(labels.loc[inside, UPLIFT_REASON_COL]) == {f"{MISSING}; bad data"}
+    assert set(labels.loc[inside, NORTHING_REASON_COL]) == {f"{MISSING}; bad data"}
 
 
 def test_an_operating_conditions_records_take_its_state_and_its_validity() -> None:

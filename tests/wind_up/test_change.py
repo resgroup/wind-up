@@ -649,3 +649,11 @@ def test_settling_applies_within_a_toggle_phase_only() -> None:
     trial = modification(name="control", timing=[(at(1), schedule), (at(3), ON)], settling_time=10 * MINUTES)
     assert settling(trial)[:24] == [False] * 9 + [True, False, False] * 3 + [False] * 6
     assert not any(settling(trial, index=INDEX[20:]))
+
+
+def test_a_schedule_started_before_its_phase_signals_from_the_phase_on() -> None:
+    schedule = ToggleSchedule(period=pd.Timedelta(hours=1), start=at(0))
+    trial = modification(name="control", timing=[(at(2), schedule), (at(4), ON)])
+    assert trial.signal_span() == (at(2), at(4) - pd.Timedelta(1, unit="ns"))
+    assert trial.change_windows("T1", first_record=at(0)) == [(at(2), at(2)), (at(4), at(4))]
+    assert trial.datum(first_record=at(0)) == at(0)

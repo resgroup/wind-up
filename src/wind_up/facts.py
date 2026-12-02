@@ -375,7 +375,7 @@ class WindFarmFacts:
                 mask[mine] = modification.settling(index[mine], turbine=name)
             if mask.any():
                 settling[settling_reason(modification.name)] = mask
-        issues = [c for c in self.changes if c.kind == DATA_ISSUE and not c.missing]
+        issues = [c for c in self.changes if c.kind == DATA_ISSUE]
         issue_masks = {
             c.name: declared_records(out, turbine_col=turbine_col, windows=c.declared_windows()) for c in issues
         }
@@ -384,7 +384,7 @@ class WindFarmFacts:
             (NORTHING, VALID_NORTHING_COL, NORTHING_REASON_COL),
         ):
             withheld_by = {label.name: held[label.name] for label in self.labels if use in label.withholds}
-            withheld_by |= {c.name: issue_masks[c.name] for c in issues if use in c.withholds}
+            withheld_by |= {c.name: issue_masks[c.name] for c in issues if c.missing or use in c.withholds}
             withheld_by |= settling
             valid, reason = _validity(
                 state=out[STATE_COL].to_numpy(dtype=object),

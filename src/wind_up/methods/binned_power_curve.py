@@ -45,7 +45,7 @@ from wind_up.labels import OFF, ON, UPLIFT
 from wind_up.layout import LATITUDE_COL, LONGITUDE_COL, NAME_COL, ROTOR_DIAMETER_COL
 from wind_up.method import MethodConfigurationError
 from wind_up.subject import NOT_MEASURED, PLACEBO_NOT_MEASURED
-from wind_up.toggle import ToggleSchedule, build_toggle_df
+from wind_up.toggle import ToggleSchedule, build_toggle_df, is_toggle
 from wind_up_v0.combine_results import _calculate_total_uplift_of_turbine_group, combine_results
 from wind_up_v0.constants import TIMESTAMP_COL, DataColumns
 from wind_up_v0.interface import AssessmentInputs
@@ -411,6 +411,7 @@ class BinnedPowerCurveMethod:
             ],
         }
         if modification.mode == "toggle":
+            _check_one_toggle(modification)
             cfg["toggle"] = {
                 "name": modification.name,
                 **self.options.get("toggle", {}),
@@ -614,6 +615,19 @@ def _v0_placebo(modification: Change, *, analysis: AnalysisSpec, references: Seq
     if not _per_turbine_toggle(modification, analysis=analysis):
         return []
     return [r for r in references if not modification.affects(r)]
+
+
+def _check_one_toggle(modification: Change) -> None:
+    """Raise unless each turbine's toggle is its last phase: v0 reads one toggle running to the end of the records."""
+    for turbine in modification.turbines or ():
+        phases = modification.phases(turbine)
+        toggles = [i for i, (_, state) in enumerate(phases) if is_toggle(state)]
+        if toggles and toggles != [len(phases) - 1]:
+            msg = (
+                f"v0 reads one toggle running to the end of the records; modification {modification.name!r} gives "
+                f"{turbine!r} a phase after its toggle, or more than one toggle"
+            )
+            raise MethodConfigurationError(msg)
 
 
 def _toggle_frame(

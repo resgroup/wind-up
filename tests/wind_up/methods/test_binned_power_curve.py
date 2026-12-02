@@ -284,6 +284,16 @@ class TestToggleConfiguration:
         with pytest.raises(ValueError, match="no on or off record"):
             _method(tmp_path, options=TOGGLE_OPTIONS)._config(facts, analysis, use_lt_distribution=False)  # noqa: SLF001
 
+    def test_a_phase_after_the_toggle_is_refused(self, tmp_path: Path) -> None:
+        schedule = ToggleSchedule(period=pd.Timedelta(hours=1))
+        trial = Change(
+            name="control", kind="modification", turbines=("T1",), timing=[(ff.at(1), schedule), (ff.at(4), "on")]
+        )
+        analysis = _analysis(changes="control", references=["T3"])
+        method, facts = _method(tmp_path, options=TOGGLE_OPTIONS), ff.facts(changes=[trial])
+        with pytest.raises(MethodConfigurationError, match="a phase after its toggle"):
+            method._config(facts, analysis, use_lt_distribution=False)  # noqa: SLF001
+
     def test_a_schedule_becomes_v0s_toggle_frame(self) -> None:
         schedule = ToggleSchedule(period=pd.Timedelta(minutes=20), start=ff.START)
         upgrade = Change(name="control", kind="modification", turbines=("T1",), timing=schedule)
