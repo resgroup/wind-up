@@ -8,7 +8,7 @@ modification of the subject bounds its span, and ``AnalysisSpec.period`` bounds 
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -84,23 +84,40 @@ def plan_subjects(
     labels = facts.record_labels() if record_labels is None else record_labels
     valid = uplift_validity(labels, turbine_col=facts.columns.turbine)
     valid = valid[_inside(pd.DatetimeIndex(valid.index), analysis.period)]
-    first_record = pd.DatetimeIndex(facts.records.index).min()
-    period_end = analysis.period[1]
-    if period_end is None:
-        period_end = pd.DatetimeIndex(facts.records.index).max() + facts.timebase
+    times = pd.DatetimeIndex(facts.records.index)
+    first_record, record_end = times.min(), times.max() + facts.timebase
+    within = (
+        first_record if analysis.period[0] is None else max(analysis.period[0], first_record),
+        record_end if analysis.period[1] is None else min(analysis.period[1], record_end),
+    )
     measured = [facts.modification(name) for name in analysis.changes]
     others = [m for m in facts.modifications if m.name not in analysis.changes]
     works = {t: _works(facts, turbine=t, first_record=first_record) for t in facts.turbine_names}
+    selected = _selected(labels, analysis=analysis, turbine_col=facts.columns.turbine, index=valid.index)
     plans: dict[str, AnalysisPlan] = {}
     unplanned: dict[str, str] = {}
     warnings: list[AnalysisWarning] = []
     for subject in facts.subjects_of(analysis):
         candidates = _candidates(facts, analysis, subject=subject)
-        switches = sorted({w for m in others for w in m.change_windows(subject, first_record=first_record)})
+        switches = sorted(
+            {
+                w
+                for m in others
+                for w in (
+                    *m.change_windows(subject, first_record=first_record),
+                    *m.toggle_phases(subject, first_record=first_record),
+                    *m.neither_windows(subject),
+                )
+            }
+        )
+        own_valid = valid
+        if selected is not None and subject in valid.columns:
+            own_valid = valid.copy()
+            own_valid[subject] &= selected[subject].to_numpy() if subject in selected else False
         span = None if spans is None else spans.get(subject)
         try:
             if mode == TOGGLE:
-                window = measured[0].toggle_window(subject, within=(analysis.period[0], period_end))
+                window = measured[0].toggle_window(subject, within=within)
                 changeover = (window[0], window[0])
             else:
                 window = None
@@ -110,7 +127,7 @@ def plan_subjects(
                     facts.layout,
                     turbine=subject,
                     works={**works, subject: [changeover]},
-                    valid=_bounded(valid, subject=subject, changeover=changeover, switches=switches),
+                    valid=_bounded(own_valid, subject=subject, changeover=changeover, switches=switches),
                     candidates=candidates,
                     span=span,
                     allow_works_overlap=candidates if span is not None and force_references else (),
@@ -131,7 +148,7 @@ def plan_subjects(
                     turbine=subject,
                     span=stretch,
                     works=works,
-                    valid=valid,
+                    valid=own_valid,
                     candidates=candidates,
                     settings=analysis.plan_settings,
                 )
@@ -139,17 +156,43 @@ def plan_subjects(
             unplanned[subject] = str(error)
             message = f"{subject} could not be planned: {error}"
             warnings.append(AnalysisWarning(severity="high", step=PLAN_STEP, turbine=subject, message=message))
+    if analysis.period[1] is not None:
+        plans = {t: replace(p, end=min(p.end, analysis.period[1])) for t, p in plans.items()}
     return Plans(plans=plans, unplanned=unplanned, warnings=tuple(warnings))
 
 
 def _works(facts: WindFarmFacts, *, turbine: str, first_record: pd.Timestamp) -> list[Window]:
-    """Return ``turbine``'s change windows and spells in neither state under every modification."""
+    """Return ``turbine``'s change windows, toggle phases and spells in neither state under every modification."""
     windows = {
         w
         for m in facts.modifications
-        for w in (*m.change_windows(turbine, first_record=first_record), *m.neither_windows(turbine))
+        for w in (
+            *m.change_windows(turbine, first_record=first_record),
+            *m.toggle_phases(turbine, first_record=first_record),
+            *m.neither_windows(turbine),
+        )
     }
     return sorted(windows)
+
+
+def _selected(
+    labels: pd.DataFrame, *, analysis: AnalysisSpec, turbine_col: str, index: pd.Index
+) -> pd.DataFrame | None:
+    """Return timestamps x turbines, True where a record holds every include label and no exclude label.
+
+    None when the analysis selects by no label.
+    """
+    if not analysis.include_labels and not analysis.exclude_labels:
+        return None
+    kept = np.ones(len(labels), dtype=bool)
+    for name in analysis.include_labels:
+        kept &= labels[name].to_numpy(dtype=bool)
+    for name in analysis.exclude_labels:
+        kept &= ~labels[name].to_numpy(dtype=bool)
+    rows = pd.DataFrame({turbine_col: labels[turbine_col].astype(str).to_numpy(), "kept": kept}, index=labels.index)
+    rows = rows[~pd.MultiIndex.from_arrays([rows.index, rows[turbine_col]]).duplicated()]
+    wide = rows.pivot_table(index=rows.index, columns=turbine_col, values="kept", aggfunc="first")
+    return wide.reindex(index).fillna(value=False).astype(bool)
 
 
 def _candidates(facts: WindFarmFacts, analysis: AnalysisSpec, *, subject: str) -> list[str]:
@@ -183,13 +226,25 @@ def _bounded(valid: pd.DataFrame, *, subject: str, changeover: Window, switches:
 
 
 def _longest_stretch(window: Window, *, switches: Sequence[Window]) -> tuple[Window, list[Window]]:
-    """Return the longest part of ``window`` between the ``switches`` inside it, and the switches inside it."""
+    """Return the longest part of ``window`` clear of the ``switches``, and the switches inside it.
+
+    Raises when the switches leave no part clear.
+    """
     start, end = window
     inside = sorted((max(a, start), min(b, end)) for a, b in switches if a < end and b > start)
     if not inside:
         return window, []
-    edges = [start, *(edge for a, b in inside for edge in (a, b)), end]
-    stretches = [(edges[i], edges[i + 1]) for i in range(0, len(edges), 2)]
+    stretches = []
+    cursor = start
+    for a, b in inside:
+        if a > cursor:
+            stretches.append((cursor, a))
+        cursor = max(cursor, b)
+    if cursor < end:
+        stretches.append((cursor, end))
+    if not stretches:
+        msg = f"other changes cover the whole toggle {start}..{end}"
+        raise ValueError(msg)
     return max(stretches, key=lambda s: (s[1] - s[0], -s[0].value)), inside
 
 

@@ -217,6 +217,7 @@ def plans_for(
         )
         plans[turbine] = plan
         warnings[turbine] = plan_warnings(plan, possible_changes=possible_changes or {})
+        warnings[turbine].update({w.turbine: w.message for w in planned.warnings})
         inside = [(w0, w1) for w0, w1 in others if w0 < plan.end and w1 > plan.start]
         if inside:
             days = ", ".join(f"{w0:%Y-%m-%d}..{w1:%Y-%m-%d}" for w0, w1 in inside)

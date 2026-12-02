@@ -713,3 +713,19 @@ def test_a_spell_in_neither_state_then_a_trial_is_one_transition() -> None:
     schedule = ToggleSchedule(period=pd.Timedelta(hours=1))
     staged = modification(timing=[(at(1), NEITHER), (at(2), schedule), (at(3), ON)])
     assert staged.transition("T1") == (at(1), at(3))
+
+
+def test_a_transition_widens_to_installation_windows_beyond_a_trial() -> None:
+    schedule = ToggleSchedule(period=pd.Timedelta(hours=1))
+    trial = modification(timing=[(at(1), schedule), (at(3), ON)], installation_windows={"T1": [(at(3), at(4))]})
+    assert trial.transition("T1") == (at(1), at(4))
+
+
+def test_the_toggle_window_counts_only_trials_within_the_period() -> None:
+    schedule = ToggleSchedule(period=pd.Timedelta(hours=1))
+    twice = modification(timing=[(at(1), schedule), (at(2), OFF), (at(3), schedule), (at(4), ON)])
+    with pytest.raises(ValueError, match="it has 2"):
+        twice.toggle_window("T1")
+    assert twice.toggle_window("T1", within=(at(2.5), None)) == (at(3), at(4))
+    assert twice.toggle_phases("T1", first_record=at(0)) == [(at(1), at(2)), (at(3), at(4))]
+    assert permanent().toggle_phases("T2", first_record=at(0)) == []

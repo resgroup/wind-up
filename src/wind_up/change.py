@@ -528,8 +528,8 @@ class Change:
         """Return ``turbine``'s switch from off to on within ``within``, as ``[start, end)``.
 
         Phases are cut to ``within``; a toggle phase counts as neither state. The switch runs from the
-        end of the off phase to the start of the on phase, a switch at a date widened to the
-        installation windows that hold it. Raises unless the turbine is off and then on, once.
+        end of the off phase to the start of the on phase, widened to the installation windows that
+        touch it. Raises unless the turbine is off and then on, once.
         """
         segments: list[tuple[pd.Timestamp | None, pd.Timestamp | None, str]] = []
         bounded = self._bounded_phases(turbine) if self.kind == MODIFICATION and self.affects(turbine) else []
@@ -560,10 +560,11 @@ class Change:
                 msg = f"modification {self.name!r} does not switch {turbine!r} from off to on{where}"
             raise ValueError(msg)
         on_start = next(start for start, _, state in segments if state == ON)
-        off_end = [end for _, end, state in segments if state == OFF][-1]
-        if off_end == on_start:
-            return self._widened(turbine, at=on_start)  # type: ignore[arg-type]
-        return off_end, on_start  # type: ignore[return-value]
+        off_end: pd.Timestamp = [e for _, e, state in segments if state == OFF][-1]  # type: ignore[assignment]
+        on_at: pd.Timestamp = on_start  # type: ignore[assignment]
+        windows = self.installation_windows.get(turbine, ())
+        touching = [(a, b) for a, b in windows if a <= on_at and b >= off_end]
+        return min([off_end, *(a for a, _ in touching)]), max([on_at, *(b for _, b in touching)])
 
     def toggles_within(self, turbine: str, *, within: Period = (None, None)) -> bool:
         """Return whether ``turbine`` has a toggle phase overlapping ``within``."""
@@ -576,19 +577,32 @@ class Change:
         """Return ``turbine``'s toggle phase within ``within``, from its signal's start to the phase's end.
 
         A phase with no end, and no end to ``within``, ends one tick after its last stated record.
-        Raises unless ``turbine`` has one toggle phase with a stated record within ``within``.
+        Raises unless ``turbine`` has one toggle phase overlapping ``within``, with a stated record in it.
         """
         toggles = self._toggle_phases(turbine) if self.kind == MODIFICATION and self.affects(turbine) else []
-        if len(toggles) != 1:
-            msg = f"modification {self.name!r} does not toggle {turbine!r} in one phase; it has {len(toggles)}"
+        clipped = [(*_clipped(a, b, within=within), timing) for a, b, timing in toggles]
+        clipped = [(a, b, timing) for a, b, timing in clipped if a is None or b is None or a < b]
+        if len(clipped) != 1:
+            msg = (
+                f"modification {self.name!r} does not toggle {turbine!r} in one phase{_where(within)}; "
+                f"it has {len(clipped)}"
+            )
             raise ValueError(msg)
-        start, end, timing = toggles[0]
-        start, end = _clipped(start, end, within=within)
+        start, end, timing = clipped[0]
         span = _signal_span(start, end, timing=timing)
         if span is None or span[0] is None or (end is None and span[1] is None):
             msg = f"modification {self.name!r} states no on or off record of {turbine!r}{_where(within)}"
             raise ValueError(msg)
         return span[0], end if end is not None else span[1] + TICK  # type: ignore[operator]
+
+    def toggle_phases(self, turbine: str, *, first_record: pd.Timestamp) -> list[Window]:
+        """Return the toggle phases of ``turbine``, ``[start, end)``; open at ``first_record`` and far off."""
+        if self.kind != MODIFICATION or not self.affects(turbine):
+            return []
+        ahead = pd.Timestamp(OPEN_END, tz=first_record.tz)
+        return [
+            (first_record if a is None else a, ahead if b is None else b) for a, b, _ in self._toggle_phases(turbine)
+        ]
 
     def change_windows(self, turbine: str, *, first_record: pd.Timestamp) -> list[Window]:
         """Return the windows ``[start, end)`` over which ``turbine`` changed under this modification.

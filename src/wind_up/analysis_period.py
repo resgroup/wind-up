@@ -582,7 +582,7 @@ def plan_toggle(
     :param valid: timestamps x turbines, True where a record is valid for uplift
     :param candidates: the turbines that may be power references
     :param settings: the reference share, distance limit and ranking
-    :raises ValueError: when no candidate is eligible
+    :raises ValueError: when the turbine has no record valid for uplift over the span, or no candidate is eligible
     """
     start, end = span
     timeline = _Timeline(
@@ -593,6 +593,10 @@ def plan_toggle(
         candidates=candidates,
         settings=settings,
     )
+    post = timeline.valid_time(turbine, start=start, end=end)
+    if post <= pd.Timedelta(0):
+        msg = f"{turbine}: no record is valid for uplift over its toggle {start}..{end}"
+        raise ValueError(msg)
     references = tuple(timeline.usable_eligible(start, end))
     if not references:
         msg = f"{turbine}: no candidate is an eligible power reference over its toggle {start}..{end}"
@@ -608,7 +612,7 @@ def plan_toggle(
         end=end,
         works=(start, start),
         pre=pd.Timedelta(0),
-        post=timeline.valid_time(turbine, start=start, end=end),
+        post=post,
         power_references=references,
         reserves=(),
         waking_only=waking_only,

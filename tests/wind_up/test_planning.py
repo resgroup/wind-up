@@ -12,6 +12,7 @@ import pytest
 from wind_up.analysis import AnalysisSpec
 from wind_up.analysis_period import PlanSettings
 from wind_up.facts import WindFarmFacts
+from wind_up.labels import Label
 from wind_up.planning import mode_of
 from wind_up.toggle import ToggleSchedule
 
@@ -220,3 +221,60 @@ def test_a_toggle_without_an_eligible_reference_is_unplanned() -> None:
     control = modification(name="control", timing=[(day(100), SCHEDULE)])
     plans = farm(control).plan(analysis("control", references=["T6"]))
     assert "no candidate is an eligible power reference" in plans.unplanned["T1"]
+
+
+def test_a_candidate_toggling_through_the_span_is_not_eligible() -> None:
+    blades = modification(timing=day(150))
+    trial = modification("trial", turbines=["T2"], timing=[(day(50), SCHEDULE)])
+    plan = farm(blades, trial).plan(analysis()).plans["T1"]
+    assert "T2" not in plan.power_references
+    assert "overlap the span" in plan.waking_only["T2"]
+
+
+def test_another_toggle_of_the_subject_bounds_its_span() -> None:
+    blades = modification(timing=day(150))
+    trial = modification("trial", turbines=["T1"], timing=[(day(220), SCHEDULE), (day(240), "off")])
+    plan = farm(blades, trial).plan(analysis()).plans["T1"]
+    assert plan.end <= day(220)
+
+
+def test_overlapping_changes_inside_a_toggle_leave_the_stretch_clear_of_both() -> None:
+    trial = modification(name="control", timing=[(day(100), SCHEDULE), (day(200), "on")])
+    wide = modification("wide", turbines=["T1"], timing=[(day(110), "neither"), (day(180), "off")])
+    narrow = modification("narrow", turbines=["T1"], timing=[(day(120), "neither"), (day(130), "off")])
+    plans = farm(trial, wide, narrow).plan(analysis("control"))
+    plan = plans.plans["T1"]
+    assert (plan.start, plan.end) == (day(180), day(200))
+
+
+def test_a_toggle_without_valid_records_of_the_subject_is_unplanned() -> None:
+    control = modification(name="control", timing=[(day(100), SCHEDULE), (day(150), "on")])
+    issue = data_issue(turbines=["T1"], timing=(day(100), day(150)))
+    plans = farm(control, issue).plan(analysis("control", mode="toggle"))
+    assert "no record is valid for uplift over its toggle" in plans.unplanned["T1"]
+
+
+def test_the_analysis_labels_select_the_subjects_records() -> None:
+    made = farm(modification(timing=day(150)))
+    records = made.records.assign(after=made.records.index >= day(150))
+    labelled = dataclasses.replace(made, records=records, labels=[Label(name="after", column="after")])
+    plans = labelled.plan(analysis(include_labels=["after"]))
+    assert "no span gives both sides" in plans.unplanned["T1"]
+
+
+def test_a_span_never_ends_after_the_period() -> None:
+    end = day(230) + pd.Timedelta(minutes=30)
+    plan = farm(modification(timing=day(150))).plan(analysis(period=(None, end))).plans["T1"]
+    assert plan.end <= end
+
+
+def test_an_open_toggle_ends_with_the_records_even_when_the_period_runs_on() -> None:
+    control = modification(name="control", timing=[(day(100), SCHEDULE)])
+    plan = farm(control).plan(analysis("control", period=(None, day(1000)))).plans["T1"]
+    assert plan.end == day(400)
+
+
+def test_a_schedule_without_a_start_toggles_from_the_first_record() -> None:
+    control = modification(name="control", timing=SCHEDULE)
+    plan = farm(control).plan(analysis("control")).plans["T1"]
+    assert (plan.start, plan.end) == (day(0), day(400))

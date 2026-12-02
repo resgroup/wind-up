@@ -521,7 +521,8 @@ class WindFarmFacts:
         """Return each subject's span and power references for ``analysis``, from the change timelines.
 
         The mode is ``analysis.mode``, or toggle when a measured modification toggles a subject
-        within the period. A prepost subject's changeover runs from its last record with every
+        within the period. Only a subject's records holding the analysis's include labels and none of
+        its exclude labels count towards its sides. A prepost subject's changeover runs from its last record with every
         measured modification off to its first with all on, within the period; a subject with no
         such switch, or more than one, cannot be planned. Its span is chosen around the changeover
         by ``analysis.plan_settings``, inside the period and between the nearest switches of the
@@ -532,7 +533,9 @@ class WindFarmFacts:
         ``reference_share`` of it.
 
         :param analysis: the analysis to plan
-        :param spans: per subject, a span used as given
+        :param spans: per subject, a span used as given, as the YAML campaign runner declares one: it
+            brackets the subject's changeover (a toggle's start), and the power references are ranked
+            and cut to ``plan_settings.k`` as for a prepost plan
         :param force_references: over a given span, use every candidate that is valid for uplift
             over enough of it as a power reference even when a change of its overlaps the span
         :param record_labels: the frame :meth:`record_labels` returned, when the caller has it
