@@ -44,6 +44,7 @@ from matplotlib import pyplot as plt
 from pydantic import BaseModel, Field
 
 from wind_up import AnalysisSpec, Label, NonTurbineMeasurement, Reanalysis, WindFarmFacts
+from wind_up.analysis_period import PlanSettings
 from wind_up.change import Change
 from wind_up.labels import ALL_USES
 from wind_up.schema import ColumnSchema
@@ -363,6 +364,18 @@ def main_wedowind_analysis(
         include_labels=[REFERENCE_SECTOR.name],
         period=(history_start, post_last + TIMEBASE),
         report="aep",
+        # One declared reference 22 rotor diameters away with records for under half the period, the
+        # whole period, and few records in the reference sector.
+        plan_settings=PlanSettings(
+            max_reference_distance_d=30.0,
+            reference_share=0.3,
+            pre_cap=pd.Timedelta(days=3650),
+            side_cap=pd.Timedelta(days=3650),
+            min_side=pd.Timedelta(days=1),
+            pool_size=1,
+            pool_min_eligible=1,
+            min_references=1,
+        ),
     )
     method = BinnedPowerCurveMethod(
         options={

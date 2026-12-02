@@ -520,17 +520,17 @@ class WindFarmFacts:
     ) -> Plans:
         """Return each subject's span and power references for ``analysis``, from the change timelines.
 
-        The mode is ``analysis.mode``, or toggle when a measured modification toggles a subject
-        within the period. Only a subject's records holding the analysis's include labels and none of
-        its exclude labels count towards its sides. A prepost subject's changeover runs from its last record with every
-        measured modification off to its first with all on, within the period; a subject with no
-        such switch, or more than one, cannot be planned. Its span is chosen around the changeover
-        by ``analysis.plan_settings``, inside the period and between the nearest switches of the
-        subject's other modifications. A toggled subject's span is its toggle phase within the
-        period, cut to the longest stretch between other switches, and every eligible candidate is a
-        power reference. A candidate is every other turbine, or the analysis's turbine references; it
-        is eligible when no modification switches it inside the span and it is valid for uplift over
-        ``reference_share`` of it.
+        The mode is ``analysis.mode``, or toggle when a measured modification toggles a subject within the
+        period. Only a subject's records holding the analysis's include labels and none of its exclude
+        labels count towards its sides. A prepost subject's changeover runs from its last record with every
+        measured modification off to its first with all on, within the period; a subject with no such
+        switch, or more than one, cannot be planned. Its span is chosen around the changeover by
+        ``analysis.plan_settings``, inside the period and between the nearest switches of the subject's
+        other modifications. A toggled subject's span is its toggle phase within the period, cut to the
+        longest stretch between other switches, and every eligible candidate is a power reference; it may
+        have none when the analysis names a mast or LiDAR as a reference. A candidate is every other
+        turbine, or the analysis's turbine references; it is eligible when no modification switches it
+        inside the span and it is valid for uplift over ``reference_share`` of it.
 
         Raises when the turbine table has no ``rotor_diameter_m``: distances are in rotor diameters.
 

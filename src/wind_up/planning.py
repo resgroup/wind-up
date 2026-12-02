@@ -152,6 +152,7 @@ def plan_subjects(
                     valid=own_valid,
                     candidates=candidates,
                     settings=analysis.plan_settings,
+                    references_required=not facts.measurement_references(analysis),
                 )
         except ValueError as error:
             unplanned[subject] = str(error)

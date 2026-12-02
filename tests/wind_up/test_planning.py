@@ -11,7 +11,7 @@ import pytest
 
 from wind_up.analysis import AnalysisSpec
 from wind_up.analysis_period import PlanSettings
-from wind_up.facts import WindFarmFacts
+from wind_up.facts import NonTurbineMeasurement, WindFarmFacts
 from wind_up.labels import Label
 from wind_up.planning import mode_of
 from wind_up.toggle import ToggleSchedule
@@ -278,3 +278,11 @@ def test_a_schedule_without_a_start_toggles_from_the_first_record() -> None:
     control = modification(name="control", timing=SCHEDULE)
     plan = farm(control).plan(analysis("control")).plans["T1"]
     assert (plan.start, plan.end) == (day(0), day(400))
+
+
+def test_a_toggle_against_a_measurement_alone_needs_no_turbine_reference() -> None:
+    control = modification(name="control", timing=[(day(100), SCHEDULE)])
+    lidar = NonTurbineMeasurement(name="LiDAR", latitude=57.5, longitude=-3.0, records=pd.DataFrame())
+    made = dataclasses.replace(farm(control), non_turbine_measurements=[lidar])
+    plan = made.plan(analysis("control", references=["LiDAR"])).plans["T1"]
+    assert plan.power_references == ()
