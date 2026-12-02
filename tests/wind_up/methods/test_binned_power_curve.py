@@ -814,3 +814,58 @@ class TestPlacebo:
         assert rows.loc["T3", "placebo_for"] == "T1"
         assert rows.loc["T1", "campaign_sigma"] == 0.008
         assert out.campaign_uplift == 0.03
+
+
+class TestReviewedToggleCases:
+    def test_a_declared_placebo_v0_could_not_test_stays_a_row_of_nan(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _Pipeline(monkeypatch, fails=True)
+        analysis = _analysis(
+            changes="control", references=["T3", "T4"], placebo_timing={"T3": ff.toggle_frame()}, report="campaign"
+        )
+        (out,) = _method(tmp_path, options=TOGGLE_OPTIONS).estimate(_toggle_facts(), [analysis])
+        placebos = out.per_turbine[out.per_turbine["placebo"]]
+        assert placebos["turbine"].tolist() == ["T3"]
+        assert placebos["campaign_uplift"].isna().all()
+        assert placebos["placebo_for"].tolist() == ["T1"]
+
+    def test_a_subject_without_a_toggle_leaves_the_others_measured(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _Pipeline(monkeypatch)
+        mixed = Change(
+            name="control", kind="modification", turbines=("T1", "T2"), timing={"T1": ff.toggle_frame(), "T2": ff.at(3)}
+        )
+        analysis = _analysis(changes="control", subjects=["T1", "T2"], references=["T3"], mode="toggle")
+        (out,) = _method(tmp_path, options=TOGGLE_OPTIONS).estimate(ff.facts(changes=[mixed]), [analysis])
+        rows = out.per_turbine.set_index("turbine")
+        assert np.isfinite(rows.loc["T1", "campaign_uplift"])
+        assert np.isnan(rows.loc["T2", "campaign_uplift"])
+
+    def test_each_group_borrows_its_own_subjects_toggle_for_its_references(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pipeline = _Pipeline(monkeypatch)
+        late = ff.toggle_frame(first=12)
+        control = Change(
+            name="control", kind="modification", turbines=("T1", "T2"), timing={"T1": ff.toggle_frame(), "T2": late}
+        )
+        analysis = _analysis(changes="control", subjects=["T1", "T2"], references=["T3"])
+        _method(tmp_path, options=TOGGLE_OPTIONS).estimate(ff.facts(changes=[control]), [analysis])
+        assert len(pipeline.runs) == 2
+        frames = {r.cfg.test_wtgs[0].name: r.pre_post_splitter.toggle_df for r in pipeline.runs}
+        pd.testing.assert_frame_equal(frames["T1"].loc["T3"], ff.toggle_frame(), check_names=False)
+        pd.testing.assert_frame_equal(frames["T2"].loc["T3"], late, check_names=False)
+
+    def test_zero_x_dates_leave_a_toggles_end_alone(self, tmp_path: Path) -> None:
+        schedule = ToggleSchedule(period=pd.Timedelta(hours=1))
+        trial = Change(
+            name="control", kind="modification", turbines=("T1",), timing=[(ff.at(1), schedule), (ff.at(4), "on")]
+        )
+        options = {**TOGGLE_OPTIONS, "years_offset_for_pre_period": 1}
+        analysis = _analysis(changes="control", references=["T3"], period=(None, ff.at(6)))
+        cfg = _config(
+            _method(tmp_path, options=options), ff.facts(changes=[trial]), analysis, use_lt_distribution=False
+        )
+        assert cfg.analysis_last_dt_utc_start == ff.at(4) - ff.TIMEBASE

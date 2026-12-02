@@ -247,9 +247,10 @@ class BinnedPowerCurveMethod:
         """Run v0 once per uplift the analysis reports, per group of subjects with one plan, and give its results.
 
         A subject's row is its group's result for it, with v0's ``sigma_test``. In a prepost analysis
-        each reference v0 tested against the group's other references is a placebo row; in a toggle
-        analysis each turbine with placebo timing is, and one v0 did not test, which it does only with
-        more than one reference, is a medium warning. A subject that cannot be planned is a row of NaN.
+        each reference v0 tested against the group's other references is a placebo row. In a toggle
+        analysis each turbine with placebo timing is one, for every subject, from the first group v0
+        tested it in; one v0 did not test, which it does only with more than one reference, stays a
+        row of NaN with a medium warning. A subject that cannot be planned is a row of NaN.
         """
         planned = facts.plan(analysis, record_labels=record_labels)
         subjects = facts.subjects_of(analysis)
@@ -259,6 +260,15 @@ class BinnedPowerCurveMethod:
         empty = {c: np.nan for c in PER_TURBINE_COLUMNS if c not in ("turbine", "placebo", "placebo_for")}
         rows = {t: {"turbine": t, **empty, "placebo": False, "placebo_for": None} for t in subjects}
         placebo_rows: dict[tuple[str, str], dict[str, Any]] = {}
+        declared_for = ", ".join(subjects)
+        if toggle:
+            for turbine in analysis.placebo_timing:
+                placebo_rows[turbine, declared_for] = {
+                    "turbine": turbine,
+                    **empty,
+                    "placebo": True,
+                    "placebo_for": declared_for,
+                }
         per_reference: list[pd.DataFrame] = []
         combined: dict[str, list[pd.DataFrame]] = {}
         for report in (r for r in (AEP, CAMPAIGN) if r in analysis.report):
@@ -287,21 +297,15 @@ class BinnedPowerCurveMethod:
                 for subject in members:
                     if subject in measured.index:
                         _fill(rows[subject], report=report, result=measured.loc[subject], pairs=trdf, turbine=subject)
-                placebo_for = ", ".join(members)
-                tested = tdf[tdf["is_ref"]].set_index("test_wtg")
-                placebos = list(analysis.placebo_timing) if toggle else list(tested.index)
-                for turbine in placebos:
-                    if turbine not in tested.index:
-                        message = f"{PLACEBO_NOT_MEASURED}v0 tested no placebo for the {report} uplift"
-                        warnings.append(
-                            AnalysisWarning(severity="medium", step=MEASURE_STEP, turbine=turbine, message=message)
-                        )
-                        continue
-                    row = placebo_rows.setdefault(
-                        (turbine, placebo_for),
-                        {"turbine": turbine, **empty, "placebo": True, "placebo_for": placebo_for},
-                    )
-                    _fill(row, report=report, result=tested.loc[turbine], pairs=trdf, turbine=turbine)
+                _fill_placebos(
+                    placebo_rows,
+                    tested=tdf[tdf["is_ref"]].set_index("test_wtg"),
+                    pairs=trdf,
+                    report=report,
+                    declared=list(analysis.placebo_timing) if toggle else None,
+                    placebo_for=declared_for if toggle else ", ".join(members),
+                    warnings=warnings,
+                )
         per_turbine = pd.DataFrame([*rows.values(), *placebo_rows.values()], columns=list(PER_TURBINE_COLUMNS)).astype(
             {"placebo": bool}
         )
@@ -424,13 +428,18 @@ class BinnedPowerCurveMethod:
         records = self._records(facts, analysis, first=min(c.upgrade_first_dt_utc_start for c in configs))
         metadata = _metadata(facts)
         everyone = _preprocessing_config(configs)
-        toggle_df = _toggle_frame(
-            modification,
-            index=pd.DatetimeIndex(records.index.unique()).sort_values(),
-            turbines=facts.turbine_names,
-            placebo=analysis.placebo_timing,
-            borrowed_from=groups[0][1][0],
-        )
+        index = pd.DatetimeIndex(records.index.unique()).sort_values()
+        toggle_dfs = [
+            _toggle_frame(
+                modification,
+                index=index,
+                turbines=facts.turbine_names,
+                placebo=analysis.placebo_timing,
+                borrowed_from=members[0],
+            )
+            for _, members in groups
+        ]
+        toggle_df = toggle_dfs[0]
         inputs = AssessmentInputs.from_cfg(
             cfg=everyone,
             plot_cfg=self._plot_config(everyone),
@@ -447,7 +456,7 @@ class BinnedPowerCurveMethod:
             ),
         )
         results: list[tuple[pd.DataFrame, pd.DataFrame | str]] = []
-        for cfg in configs:
+        for cfg, group_toggle_df in zip(configs, toggle_dfs, strict=True):
             cfg = add_smart_lat_long_to_cfg(md=metadata, cfg=cfg)  # noqa: PLW2901
             plot_cfg = self._plot_config(cfg)
             group_inputs = dataclasses.replace(
@@ -455,7 +464,7 @@ class BinnedPowerCurveMethod:
                 wf_df=inputs.wf_df.copy(),
                 cfg=cfg,
                 plot_cfg=plot_cfg,
-                pre_post_splitter=_BoundedSplitter(cfg=cfg, toggle_df=toggle_df),
+                pre_post_splitter=_BoundedSplitter(cfg=cfg, toggle_df=group_toggle_df),
             )
             trdf = run_wind_up_analysis(group_inputs)
             try:
@@ -494,9 +503,9 @@ class BinnedPowerCurveMethod:
         The references are the plan's power references, in the analysis's order where it names them.
         A prepost before period runs from the plan's start to its changeover, and the after period from
         the changeover's end to the plan's end. With the option ``years_offset_for_pre_period`` the
-        dates are 0.x's: the after period ends with the analysis's period when it has an end, and the
-        before period is the after period that many years earlier; the option ``prepost`` gives them
-        as they are. See :meth:`_prepost`. A
+        prepost dates are 0.x's: the after period ends with the analysis's period when it has an end,
+        and the before period is the after period that many years earlier; the option ``prepost``
+        gives them as they are. See :meth:`_prepost`. A
         toggle's analysis runs from its subjects' first stated record within the plan to the plan's end.
         """
         modification = facts.measured(analysis)
@@ -509,11 +518,11 @@ class BinnedPowerCurveMethod:
         ]
         index = pd.DatetimeIndex(facts.records.index.unique()).sort_values()
         timebase = facts.timebase
+        toggle = mode_of(facts, analysis) == TOGGLE
         last = plan.end - timebase
         zero_x_dates = self.options.get("years_offset_for_pre_period") is not None or "prepost" in self.options
-        if zero_x_dates and analysis.period[1] is not None:
+        if zero_x_dates and not toggle and analysis.period[1] is not None:
             last = analysis.period[1] - timebase
-        toggle = mode_of(facts, analysis) == TOGGLE
         if toggle:
             within = index[(index >= plan.start) & (index < plan.end)]
             first = _upgrade_first(modification, subjects=subjects, index=within, start=plan.start)
@@ -810,16 +819,27 @@ def _toggle_frame(
     With a frame per turbine or a placebo, v0's frame is indexed by turbine and timestamp over
     ``turbines``: a turbine the modification toggles has its own timing, a placebo turbine its placebo
     timing, and every other turbine the timing of ``borrowed_from``, a turbine the modification toggles,
-    as v0 tests a reference against a shared toggle.
+    as v0 tests a reference against a shared toggle. A turbine without one toggle phase borrows too.
     """
     if modification.mode != "toggle":
         return None
+    toggled = {t: timing for t in modification.turbines or () if (timing := _toggle_of(modification, t)) is not None}
+    borrowed = toggled.get(borrowed_from) if borrowed_from is not None else None
+    if borrowed is None:
+        borrowed = next(iter(toggled.values()))
     if not modification.per_turbine and not placebo:
-        return _as_frame(modification.toggle_timing(modification.turbines[0]), index=index)  # type: ignore[index]
-    own = {t: modification.toggle_timing(t) for t in modification.turbines or ()} | dict(placebo or {})
-    borrowed = modification.toggle_timing(borrowed_from or modification.turbines[0])  # type: ignore[index]
+        return _as_frame(borrowed, index=index)
+    own = toggled | dict(placebo or {})
     frames = {t: _as_frame(own.get(t, borrowed), index=index) for t in turbines}
     return pd.concat(frames, names=[DataColumns.turbine_name, TIMESTAMP_COL])
+
+
+def _toggle_of(modification: Change, turbine: str) -> ToggleSchedule | pd.DataFrame | None:
+    """Return the toggle ``turbine`` runs under ``modification``, None when it has not one toggle phase."""
+    try:
+        return modification.toggle_timing(turbine)
+    except ValueError:
+        return None
 
 
 def _as_frame(timing: ToggleSchedule | pd.DataFrame, *, index: pd.DatetimeIndex) -> pd.DataFrame:
@@ -967,6 +987,36 @@ def _groups(plans: Mapping[str, AnalysisPlan], *, subjects: Sequence[str]) -> li
 def _plan_label(plan: AnalysisPlan) -> str:
     """Return a plan's span and changeover as text, for the per-reference table."""
     return f"{plan.start}..{plan.works[0]}..{plan.works[1]}..{plan.end}"
+
+
+def _fill_placebos(
+    rows: dict[tuple[str, str], dict[str, Any]],
+    *,
+    tested: pd.DataFrame,
+    pairs: pd.DataFrame,
+    report: str,
+    declared: Sequence[str] | None,
+    placebo_for: str,
+    warnings: list[AnalysisWarning],
+) -> None:
+    """Write one group's placebo results for ``report`` into ``rows``, keyed by turbine and ``placebo_for``.
+
+    The placebos are the ``declared`` turbines, each kept from the first group that tested it, with a
+    medium warning for one a group did not test; or, when None, every turbine the group tested as a
+    reference.
+    """
+    for turbine in tested.index if declared is None else declared:
+        if turbine not in tested.index:
+            message = f"{PLACEBO_NOT_MEASURED}v0 tested no placebo for the {report} uplift"
+            warnings.append(AnalysisWarning(severity="medium", step=MEASURE_STEP, turbine=turbine, message=message))
+            continue
+        empty = {c: np.nan for c in PER_TURBINE_COLUMNS if c not in ("turbine", "placebo", "placebo_for")}
+        row = rows.setdefault(
+            (turbine, placebo_for), {"turbine": turbine, **empty, "placebo": True, "placebo_for": placebo_for}
+        )
+        if declared is not None and np.isfinite(row[f"{report}_uplift"]):
+            continue
+        _fill(row, report=report, result=tested.loc[turbine], pairs=pairs, turbine=turbine)
 
 
 def _fill(row: dict[str, Any], *, report: str, result: pd.Series, pairs: pd.DataFrame, turbine: str) -> None:
