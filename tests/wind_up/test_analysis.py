@@ -28,7 +28,7 @@ from .facts_fixtures import at
 
 
 def test_an_analysis_defaults_to_every_subject_an_open_period_and_both_uplifts() -> None:
-    analysis = AnalysisSpec(name="blades", upgrade="blades")
+    analysis = AnalysisSpec(name="blades", changes="blades")
     assert analysis.subjects is None
     assert analysis.references is None
     assert analysis.period == (None, None)
@@ -38,7 +38,7 @@ def test_an_analysis_defaults_to_every_subject_an_open_period_and_both_uplifts()
 
 def test_an_analysis_freezes_its_collections() -> None:
     analysis = AnalysisSpec(
-        name="x", upgrade="blades", subjects=["T1"], references=["T2"], include_labels=["a"], report=CAMPAIGN
+        name="x", changes="blades", subjects=["T1"], references=["T2"], include_labels=["a"], report=CAMPAIGN
     )
     assert analysis.subjects == ("T1",)
     assert analysis.references == ("T2",)
@@ -46,38 +46,43 @@ def test_an_analysis_freezes_its_collections() -> None:
     assert analysis.report == (CAMPAIGN,)
 
 
-@pytest.mark.parametrize(("name", "upgrade"), [(" ", "blades"), ("x", "")])
-def test_an_analysis_needs_a_name_and_an_upgrade(name: str, upgrade: str) -> None:
-    with pytest.raises(ValueError, match="needs a name and an upgrade"):
-        AnalysisSpec(name=name, upgrade=upgrade)
+@pytest.mark.parametrize(("name", "changes"), [(" ", "blades"), ("x", ""), ("x", []), ("x", ["a", "a"])])
+def test_an_analysis_needs_a_name_and_its_changes_each_named_once(name: str, changes: object) -> None:
+    with pytest.raises(ValueError, match="needs a name and the changes it measures"):
+        AnalysisSpec(name=name, changes=changes)  # type: ignore[arg-type]
+
+
+def test_an_analysis_stores_its_changes_as_a_tuple() -> None:
+    assert AnalysisSpec(name="x", changes="blades").changes == ("blades",)
+    assert AnalysisSpec(name="x", changes=["blades", "tune"]).changes == ("blades", "tune")
 
 
 @pytest.mark.parametrize("subjects", [[], ["T1", "T1"]])
 def test_named_subjects_are_at_least_one_each_named_once(subjects: list[str]) -> None:
     with pytest.raises(ValueError, match="at least one subject"):
-        AnalysisSpec(name="x", upgrade="blades", subjects=subjects)
+        AnalysisSpec(name="x", changes="blades", subjects=subjects)
 
 
 @pytest.mark.parametrize("report", [(), ("p50",), (AEP, AEP)])
 def test_the_report_is_one_or_both_uplifts(report: tuple[str, ...]) -> None:
     with pytest.raises(ValueError, match="report is one or both"):
-        AnalysisSpec(name="x", upgrade="blades", report=report)
+        AnalysisSpec(name="x", changes="blades", report=report)
 
 
 def test_the_combination_is_inverse_variance_or_net() -> None:
-    assert AnalysisSpec(name="x", upgrade="blades", combination=NET).combination == NET
+    assert AnalysisSpec(name="x", changes="blades", combination=NET).combination == NET
     with pytest.raises(ValueError, match="combination is one of"):
-        AnalysisSpec(name="x", upgrade="blades", combination="mean")
+        AnalysisSpec(name="x", changes="blades", combination="mean")
 
 
 def test_a_period_ends_after_it_starts() -> None:
     with pytest.raises(ValueError, match="ends at or before its start"):
-        AnalysisSpec(name="x", upgrade="blades", period=(at(2), at(2)))
+        AnalysisSpec(name="x", changes="blades", period=(at(2), at(2)))
 
 
 def test_a_label_cannot_be_both_included_and_excluded() -> None:
     with pytest.raises(ValueError, match="both includes and excludes"):
-        AnalysisSpec(name="x", upgrade="blades", include_labels=["a"], exclude_labels=["a"])
+        AnalysisSpec(name="x", changes="blades", include_labels=["a"], exclude_labels=["a"])
 
 
 def output(
@@ -96,7 +101,7 @@ def output(
         else pd.DataFrame({"turbine": ["T1", "T2"], "actual_energy": [energy / 4, 3 * energy / 4]})
     )
     return AnalysisOutput(
-        analysis=AnalysisSpec(name=name, upgrade="blades"),
+        analysis=AnalysisSpec(name=name, changes="blades"),
         aep_uplift=aep,
         aep_sigma=aep_sigma,
         campaign_uplift=campaign,
@@ -107,7 +112,7 @@ def output(
 
 
 def test_an_output_is_nan_until_a_method_fills_it() -> None:
-    empty = AnalysisOutput(analysis=AnalysisSpec(name="x", upgrade="blades"))
+    empty = AnalysisOutput(analysis=AnalysisSpec(name="x", changes="blades"))
     assert all(math.isnan(v) for v in (empty.aep_uplift, empty.aep_sigma, empty.campaign_uplift, empty.campaign_sigma))
     assert empty.warnings == ()
     assert math.isnan(empty.actual_energy)
@@ -116,11 +121,11 @@ def test_an_output_is_nan_until_a_method_fills_it() -> None:
 def test_an_outputs_energy_is_the_sum_over_its_subjects() -> None:
     assert output("x", energy=400.0).actual_energy == 400.0
     without = AnalysisOutput(
-        analysis=AnalysisSpec(name="x", upgrade="blades"), per_turbine=pd.DataFrame({"turbine": ["T1"]})
+        analysis=AnalysisSpec(name="x", changes="blades"), per_turbine=pd.DataFrame({"turbine": ["T1"]})
     )
     assert math.isnan(without.actual_energy)
     unmeasured = AnalysisOutput(
-        analysis=AnalysisSpec(name="x", upgrade="blades"),
+        analysis=AnalysisSpec(name="x", changes="blades"),
         per_turbine=pd.DataFrame({"turbine": ["T1"], "actual_energy": [np.nan]}),
     )
     assert math.isnan(unmeasured.actual_energy)
@@ -184,7 +189,7 @@ def test_combine_needs_an_output() -> None:
 
 def _group(per_turbine: pd.DataFrame | None, *, warnings: tuple[AnalysisWarning, ...] = ()) -> AnalysisOutput:
     return AnalysisOutput(
-        analysis=AnalysisSpec(name="pair", upgrade="steering"), per_turbine=per_turbine, warnings=warnings
+        analysis=AnalysisSpec(name="pair", changes="steering"), per_turbine=per_turbine, warnings=warnings
     )
 
 
@@ -263,15 +268,15 @@ def test_combine_placebos_needs_a_placebo_turbine() -> None:
 
 def test_placebo_timing_is_frozen_and_checked() -> None:
     schedule = ToggleSchedule(period=pd.Timedelta(hours=1))
-    analysis = AnalysisSpec(name="a", upgrade="control", placebo_timing={"T3": schedule})
+    analysis = AnalysisSpec(name="a", changes="control", placebo_timing={"T3": schedule})
     assert analysis.placebo_timing == {"T3": schedule}
     with pytest.raises(TypeError):
         analysis.placebo_timing["T4"] = schedule  # type: ignore[index]
-    assert hash(analysis) == hash(AnalysisSpec(name="a", upgrade="control"))
+    assert hash(analysis) == hash(AnalysisSpec(name="a", changes="control"))
     with pytest.raises(TypeError, match="not a toggle schedule or frame"):
-        AnalysisSpec(name="a", upgrade="control", placebo_timing={"T3": at(1)})  # type: ignore[dict-item]
+        AnalysisSpec(name="a", changes="control", placebo_timing={"T3": at(1)})  # type: ignore[dict-item]
     with pytest.raises(ValueError, match="to its subjects"):
-        AnalysisSpec(name="a", upgrade="control", subjects=["T3"], placebo_timing={"T3": schedule})
+        AnalysisSpec(name="a", changes="control", subjects=["T3"], placebo_timing={"T3": schedule})
 
 
 def test_an_inverse_variance_combination_matches_v0s_group_total() -> None:

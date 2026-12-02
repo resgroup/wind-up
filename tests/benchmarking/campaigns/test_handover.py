@@ -215,7 +215,7 @@ class TestTheAnswerKey:
 
     def test_it_records_what_was_injected(self, tmp_path: Path) -> None:
         key = self._key(tmp_path)
-        assert key["upgrades"] == []  # a placebo injects nothing
+        assert key["changes"] == []  # a placebo injects nothing
         assert key["faults"] == []
 
     def test_it_records_who_was_treated_and_when(self, tmp_path: Path) -> None:

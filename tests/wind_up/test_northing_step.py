@@ -11,8 +11,9 @@ import pytest
 
 from benchmarking.synthetic import HOT_COLUMNS
 from wind_up import northing_step
+from wind_up.change import Change
 from wind_up.circular_math import circ_diff
-from wind_up.facts import Reanalysis, Upgrade, WindFarmFacts
+from wind_up.facts import Reanalysis, WindFarmFacts
 from wind_up.labels import NORTHING, Label
 from wind_up.layout import Layout
 from wind_up.northing_step import (
@@ -424,7 +425,7 @@ def _facts(
         columns=_COLUMNS,
         timebase=pd.Timedelta(minutes=10),
         turbines=turbines,
-        upgrades=[Upgrade(name="upgrade", turbines=["T01"], timing=_START + pd.Timedelta(days=60))],
+        changes=[Change(name="upgrade", kind="modification", turbines=["T01"], timing=_START + pd.Timedelta(days=60))],
         labels=labels,
         north_offsets=north_offsets,
         reanalysis=[Reanalysis(name=name, latitude=55.0, longitude=0.0, records=era5) for name in reanalysis_names],

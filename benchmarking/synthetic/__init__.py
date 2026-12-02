@@ -35,10 +35,10 @@ from benchmarking.synthetic.sources.hill_of_towie import (
     HOT_ROTOR_DIAMETER_M,
 )
 from benchmarking.synthetic.upgrades import (
+    ChangeEffect,
     ConditionCpChange,
     ConstantCpChange,
     RatedPowerChange,
-    UpgradeEffect,
     WakeSteering,
     WindSpeedCpChange,
     apply_upgrades,
@@ -57,6 +57,7 @@ __all__ = [
     "HOT_RATED_POWER_KW",
     "HOT_ROTOR_DIAMETER_M",
     "WIND_SPEED_ROLES",
+    "ChangeEffect",
     "ColumnSchema",
     "ConditionCpChange",
     "ConstantCpChange",
@@ -70,7 +71,6 @@ __all__ = [
     "SensorGainStep",
     "SyntheticDataset",
     "ToggleSchedule",
-    "UpgradeEffect",
     "UpliftResult",
     "WakePair",
     "WakeSteering",

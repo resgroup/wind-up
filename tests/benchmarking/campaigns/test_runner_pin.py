@@ -50,7 +50,7 @@ class HalfOfTruthMethod(PerSubject):
 
 def run() -> tuple[object, HalfOfTruthMethod]:
     """Run the fixture campaign with an injected upgrade and one frame-sensitive method."""
-    declared = campaign(upgrades=[ConstantCpChange(delta=0.05)])
+    declared = campaign(changes=[ConstantCpChange(delta=0.05)])
     dataset = declared.generate(scada())
     method = HalfOfTruthMethod()
     result = CampaignRunner(declared.spec(), dataset, build_methods=lambda _wtg: [method]).run()

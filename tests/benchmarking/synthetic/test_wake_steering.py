@@ -27,7 +27,7 @@ from benchmarking.synthetic import (
     true_net_uplift,
 )
 from benchmarking.synthetic.cp_core import CpCore
-from benchmarking.synthetic.upgrades import UpgradeEffect
+from benchmarking.synthetic.upgrades import ChangeEffect
 from tests.wind_up.record_states import counter_states
 from wind_up.geodesy import distance_and_bearing
 from wind_up.subject import SubjectRecords
@@ -401,9 +401,9 @@ def test_apply_upgrades_composes_ws_and_nacelle_and_writes_back() -> None:
         def __init__(self, ws: float, delta: float) -> None:
             self.ws, self.delta = ws, delta
 
-        def __call__(self, rows: pd.DataFrame, columns: object) -> UpgradeEffect:  # noqa: ARG002
+        def __call__(self, rows: pd.DataFrame, columns: object) -> ChangeEffect:  # noqa: ARG002
             n = len(rows)
-            return UpgradeEffect(ws_factor=np.full(n, self.ws), nacelle_position_delta=np.full(n, self.delta))
+            return ChangeEffect(ws_factor=np.full(n, self.ws), nacelle_position_delta=np.full(n, self.delta))
 
     rows = _one_turbine(UP, nacelle=[350.0])
     out = apply_upgrades(rows, [_Fake(1.1, 20.0), _Fake(1.2, 5.0)], cp=CpCore(), columns=HOT_COLUMNS)

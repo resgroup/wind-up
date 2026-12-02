@@ -244,9 +244,13 @@ def subject_records(
     chosen = named if n_references is None else named[:n_references]
     references = [r for r in chosen if r in held]
     reserves = [r for r in named[len(chosen) :] if r in held]
-    upgrade = facts.upgrade(analysis.upgrade)
+    modification = facts.measured(analysis)
     if timing is None:
-        timing = upgrade.toggle_timing(subject) if upgrade.mode == "toggle" else upgrade.changeover(subject)[1]
+        timing = (
+            modification.toggle_timing(subject)
+            if modification.mode == "toggle"
+            else modification.changeover(subject)[1]
+        )
     if valid_for_uplift is None:
         valid_for_uplift = pd.DataFrame(
             {t: ~_inside(index, _installation_windows(facts, t)) for t in sorted(present)}, index=index, dtype=bool
@@ -269,7 +273,7 @@ def subject_records(
         coords=coords,
         reserve_references=reserves,
         changed_turbines=facts.changed_turbines(analysis, subject=subject, span=(start, span_end)),
-        works=None if upgrade.mode == "toggle" else upgrade.changeover(subject),
+        works=None if modification.mode == "toggle" else modification.changeover(subject),
     )
 
 
@@ -291,8 +295,8 @@ def with_states(records: pd.DataFrame, *, record_labels: pd.DataFrame, turbine_c
 
 
 def _installation_windows(facts: WindFarmFacts, turbine: str) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
-    """Return ``turbine``'s installation windows under every upgrade."""
-    return [w for upgrade in facts.upgrades for w in upgrade.installation_windows.get(turbine, ())]
+    """Return ``turbine``'s installation windows under every modification."""
+    return [w for modification in facts.modifications for w in modification.installation_windows.get(turbine, ())]
 
 
 def _inside(index: pd.DatetimeIndex, windows: Iterable[tuple[pd.Timestamp, pd.Timestamp]]) -> np.ndarray:

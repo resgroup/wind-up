@@ -80,7 +80,7 @@ def fixture_scada(mode: str) -> pd.DataFrame:
 @pytest.mark.parametrize("mode", ["prepost", "toggle"])
 def test_placebo_injects_nothing(mode: str) -> None:
     declared = placebo_campaign(mode, upgraded=TEST_TURBINES, turbines=TEST_PARTICIPANTS)
-    assert declared.upgrades == []
+    assert declared.changes == []
     dataset = declared.generate(fixture_scada(mode))
     pd.testing.assert_frame_equal(dataset.synthetic_df, dataset.original_df)
 
@@ -335,5 +335,5 @@ class TestARandomisedInstance:
         assert isinstance(instance("toggle", seed=5).upgrade_timing, ToggleSchedule)
 
     def test_it_injects_nothing(self) -> None:
-        assert instance(seed=5).upgrades == []
+        assert instance(seed=5).changes == []
         assert instance(seed=5).faults == []

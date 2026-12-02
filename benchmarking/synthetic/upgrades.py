@@ -1,6 +1,6 @@
 """Synthetic turbine-upgrade callables and their resolution.
 
-An upgrade is a callable ``(rows) -> UpgradeEffect`` describing how it changes a test
+An upgrade is a callable ``(rows) -> ChangeEffect`` describing how it changes a test
 turbine's treated rows. Upgrades compose: ``apply_upgrades`` resolves a list against the
 *original* baseline in a defined order (Cp ratios multiply and are applied through the
 Cp core, then a rated-power change, then a nacelle wind-speed change), so the result does
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
 
 @dataclass
-class UpgradeEffect:
+class ChangeEffect:
     """One upgrade's contribution, resolved against the original baseline rows.
 
     :param cp_ratio: per-row (or scalar) multiplicative Cp ratio, e.g. 1.02 for +2% Cp
@@ -63,9 +63,9 @@ class ConstantCpChange:
         """Return serialisable provenance describing this upgrade."""
         return {"kind": "constant_cp", "delta": self.delta, "ws_delta": self.ws_delta}
 
-    def __call__(self, rows: pd.DataFrame, columns: ColumnSchema) -> UpgradeEffect:  # noqa: ARG002
+    def __call__(self, rows: pd.DataFrame, columns: ColumnSchema) -> ChangeEffect:  # noqa: ARG002
         """Return this upgrade's effect on the given rows."""
-        return UpgradeEffect(cp_ratio=1.0 + self.delta, ws_factor=1.0 + self.ws_delta)
+        return ChangeEffect(cp_ratio=1.0 + self.delta, ws_factor=1.0 + self.ws_delta)
 
 
 @dataclass(frozen=True)
@@ -90,11 +90,11 @@ class WindSpeedCpChange:
             "ws_delta": self.ws_delta,
         }
 
-    def __call__(self, rows: pd.DataFrame, columns: ColumnSchema) -> UpgradeEffect:
+    def __call__(self, rows: pd.DataFrame, columns: ColumnSchema) -> ChangeEffect:
         """Return this upgrade's effect on the given rows."""
         original_ws = rows[columns.wind_speed].to_numpy(dtype=float)
         delta = np.interp(original_ws, self.ws_points, self.deltas)
-        return UpgradeEffect(cp_ratio=1.0 + delta, ws_factor=1.0 + self.ws_delta)
+        return ChangeEffect(cp_ratio=1.0 + delta, ws_factor=1.0 + self.ws_delta)
 
 
 def _condition_series(rows: pd.DataFrame, by: str, columns: ColumnSchema) -> npt.NDArray[np.float64]:
@@ -136,11 +136,11 @@ class ConditionCpChange:
             "ws_delta": self.ws_delta,
         }
 
-    def __call__(self, rows: pd.DataFrame, columns: ColumnSchema) -> UpgradeEffect:
+    def __call__(self, rows: pd.DataFrame, columns: ColumnSchema) -> ChangeEffect:
         """Return this upgrade's effect on the given rows."""
         condition = _condition_series(rows, self.by, columns)
         delta = np.interp(condition, self.points, self.deltas)
-        return UpgradeEffect(cp_ratio=1.0 + delta, ws_factor=1.0 + self.ws_delta)
+        return ChangeEffect(cp_ratio=1.0 + delta, ws_factor=1.0 + self.ws_delta)
 
 
 @dataclass(frozen=True)
@@ -160,9 +160,9 @@ class RatedPowerChange:
         """Return serialisable provenance describing this upgrade."""
         return {"kind": "rated_power", "new_rated_power_kw": self.new_rated_power_kw}
 
-    def __call__(self, rows: pd.DataFrame, columns: ColumnSchema) -> UpgradeEffect:  # noqa: ARG002
+    def __call__(self, rows: pd.DataFrame, columns: ColumnSchema) -> ChangeEffect:  # noqa: ARG002
         """Return this upgrade's effect on the given rows."""
-        return UpgradeEffect(new_rated_power_kw=self.new_rated_power_kw)
+        return ChangeEffect(new_rated_power_kw=self.new_rated_power_kw)
 
 
 def _north_offset_values(
@@ -519,7 +519,7 @@ class WakeSteering:
             turbine=turbine,
         )
 
-    def __call__(self, rows: pd.DataFrame, columns: ColumnSchema) -> UpgradeEffect:
+    def __call__(self, rows: pd.DataFrame, columns: ColumnSchema) -> ChangeEffect:
         """Return this turbine's combined steering loss and/or wake-recovery gain for these rows."""
         if columns.nacelle_position is None:
             msg = "WakeSteering requires columns.nacelle_position (the wind-direction gate)"
@@ -556,7 +556,7 @@ class WakeSteering:
                     )
                 cp_ratio = cp_ratio * (1.0 + self.peak_gain * steer_env * diurnal)
                 ws_factor = ws_factor * (1.0 + self.peak_ws_gain * steer_env * diurnal)
-        return UpgradeEffect(cp_ratio=cp_ratio, ws_factor=ws_factor, nacelle_position_delta=nacelle_delta)
+        return ChangeEffect(cp_ratio=cp_ratio, ws_factor=ws_factor, nacelle_position_delta=nacelle_delta)
 
 
 def apply_rated_change(

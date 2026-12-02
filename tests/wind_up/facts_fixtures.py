@@ -5,7 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from wind_up.facts import Upgrade, WindFarmFacts
+from wind_up.change import Change
+from wind_up.facts import WindFarmFacts
 from wind_up.schema import ColumnSchema
 
 COLS = ColumnSchema(
@@ -67,9 +68,30 @@ def turbine_table(turbines: tuple[str, ...] = NAMES, **columns: object) -> pd.Da
 
 def permanent(
     name: str = "blades", *, turbines: tuple[str, ...] = ("T1",), hours: float = 3.0, **fields: object
-) -> Upgrade:
-    """A permanent upgrade ``hours`` after the records start."""
-    return Upgrade(name=name, turbines=turbines, timing=at(hours), **fields)  # type: ignore[arg-type]
+) -> Change:
+    """A modification on from ``hours`` after the records start."""
+    return Change(name=name, kind="modification", turbines=turbines, timing=at(hours), **fields)  # type: ignore[arg-type]
+
+
+def modification(
+    name: str = "blades", *, turbines: tuple[str, ...] | list[str] = ("T1",), timing: object = None, **fields: object
+) -> Change:
+    """A modification of ``turbines`` with ``timing``."""
+    return Change(name=name, kind="modification", turbines=turbines, timing=timing, **fields)  # type: ignore[arg-type]
+
+
+def data_issue(
+    name: str = "bad data", *, turbines: list[str] | None = None, timing: object = None, withholds: object = "all"
+) -> Change:
+    """A data issue of ``turbines``, every turbine when None, over ``timing``."""
+    return Change(name=name, kind="data_issue", turbines=turbines, timing=timing, withholds=withholds)  # type: ignore[arg-type]
+
+
+def condition(
+    name: str = "curtailed", *, turbines: list[str] | None = None, timing: object = None, state: str
+) -> Change:
+    """An operating condition of ``turbines``, every turbine when None, over ``timing``."""
+    return Change(name=name, kind="operating_condition", turbines=turbines, timing=timing, operating_state=state)
 
 
 def toggle_frame(n: int = 36, *, block: int = 3, first: int = 6) -> pd.DataFrame:
@@ -88,7 +110,7 @@ def facts(frame: pd.DataFrame | None = None, **fields: object) -> WindFarmFacts:
         "columns": COLS,
         "timebase": TIMEBASE,
         "turbines": turbine_table(),
-        "upgrades": [permanent()],
+        "changes": [permanent()],
     }
     given.update(fields)
     return WindFarmFacts(**given)  # type: ignore[arg-type]
