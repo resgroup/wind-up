@@ -322,3 +322,10 @@ def test_a_net_combination_gives_its_sigma_only_as_a_range() -> None:
     assert combine_subjects(_group(per_turbine), combination=INVERSE_VARIANCE).aep_sigma > 0
     with pytest.raises(ValueError, match="combination is one of"):
         combine_subjects(_group(per_turbine), combination="mean")
+
+
+def test_an_analysis_mode_is_prepost_toggle_or_inferred() -> None:
+    assert AnalysisSpec(name="x", changes="blades").mode is None
+    assert AnalysisSpec(name="x", changes="blades", mode="toggle").mode == "toggle"
+    with pytest.raises(ValueError, match="mode is one of"):
+        AnalysisSpec(name="x", changes="blades", mode="both")

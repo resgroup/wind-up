@@ -52,6 +52,7 @@ from wind_up.operating_state import (
     label_operating_states,
     signal_columns,
 )
+from wind_up.planning import Plans, plan_subjects
 from wind_up.record_selection import NEAR_CHANGEOVER, ChangedInterval, changed_times, turbines_within_reach
 from wind_up.schema import ROLE_RANGES, ROLE_RANGES_RATED, ROLE_UNITS
 from wind_up.wake_reach import MAX_REACH_D
@@ -440,20 +441,22 @@ class WindFarmFacts:
     def check(self, analysis: AnalysisSpec) -> None:
         """Raise when ``analysis`` names a modification, a turbine, a measurement or a label the facts do not hold.
 
-        A subject is a turbine; a reference is a turbine or a non-turbine measurement.
+        A subject is a turbine every measured modification affects; a reference is a turbine or a
+        non-turbine measurement. Placebo timing is for an analysis of one toggled modification.
         """
-        modification = self.measured(analysis)
+        measured = [self.modification(name) for name in analysis.changes]
         known = set(self.turbine_names)
         named = [*(analysis.subjects or ()), *(r for r in analysis.references or () if r not in self.measurement_names)]
         unknown = sorted(set(named) - known)
         if unknown:
             msg = f"analysis {analysis.name!r} names {unknown}, which the turbine table does not hold"
             raise ValueError(msg)
-        outside = sorted(set(analysis.subjects or ()) - set(modification.turbines or ()))
-        if outside:
-            msg = f"analysis {analysis.name!r} has subjects {outside}, which {modification.name!r} does not affect"
-            raise ValueError(msg)
-        both = sorted(set(analysis.subjects or modification.turbines or ()) & set(analysis.references or ()))
+        for modification in measured:
+            outside = sorted(set(analysis.subjects or ()) - set(modification.turbines or ()))
+            if outside:
+                msg = f"analysis {analysis.name!r} has subjects {outside}, which {modification.name!r} does not affect"
+                raise ValueError(msg)
+        both = sorted(set(self.subjects_of(analysis)) & set(analysis.references or ()))
         if both:
             msg = f"analysis {analysis.name!r} names {both} as both subject and reference"
             raise ValueError(msg)
@@ -463,7 +466,7 @@ class WindFarmFacts:
             msg = f"analysis {analysis.name!r} names the labels {stray}; the facts hold {sorted(labels)}"
             raise ValueError(msg)
         if analysis.placebo_timing:
-            self._check_placebo(analysis, modification=modification)
+            self._check_placebo(analysis, modification=self.measured(analysis))
 
     def _check_placebo(self, analysis: AnalysisSpec, *, modification: Change) -> None:
         """Raise unless each placebo is a turbine reference of ``analysis`` its toggle leaves alone."""
@@ -487,8 +490,11 @@ class WindFarmFacts:
             raise ValueError(msg)
 
     def subjects_of(self, analysis: AnalysisSpec) -> list[str]:
-        """Return the analysis's subjects: those it names, or every turbine its modification affects."""
-        return list(analysis.subjects if analysis.subjects is not None else self.measured(analysis).turbines or ())
+        """Return the analysis's subjects: those it names, or every turbine every measured modification affects."""
+        if analysis.subjects is not None:
+            return list(analysis.subjects)
+        measured = [self.modification(name) for name in analysis.changes]
+        return [t for t in measured[0].turbines or () if all(m.affects(t) for m in measured[1:])]
 
     def references_of(self, analysis: AnalysisSpec) -> list[str]:
         """Return the analysis's candidate references: those it names, or every turbine unchanged over its period.
@@ -503,6 +509,37 @@ class WindFarmFacts:
         index = pd.DatetimeIndex(self.records.index.unique()).sort_values()
         index = index[_within(index, analysis.period, end_inclusive=False)]
         return [t for t in self.turbine_names if t not in subjects and self._unchanged(t, index=index)]
+
+    def plan(
+        self,
+        analysis: AnalysisSpec,
+        *,
+        spans: Mapping[str, Window] | None = None,
+        force_references: bool = False,
+        record_labels: pd.DataFrame | None = None,
+    ) -> Plans:
+        """Return each subject's span and power references for ``analysis``, from the change timelines.
+
+        The mode is ``analysis.mode``, or toggle when a measured modification toggles a subject
+        within the period. A prepost subject's changeover runs from its last record with every
+        measured modification off to its first with all on, within the period; a subject with no
+        such switch, or more than one, cannot be planned. Its span is chosen around the changeover
+        by ``analysis.plan_settings``, inside the period and between the nearest switches of the
+        subject's other modifications. A toggled subject's span is its toggle phase within the
+        period, cut to the longest stretch between other switches, and every eligible candidate is a
+        power reference. A candidate is every other turbine, or the analysis's turbine references; it
+        is eligible when no modification switches it inside the span and it is valid for uplift over
+        ``reference_share`` of it.
+
+        :param analysis: the analysis to plan
+        :param spans: per subject, a span used as given
+        :param force_references: over a given span, use every candidate that is valid for uplift
+            over enough of it as a power reference even when a change of its overlaps the span
+        :param record_labels: the frame :meth:`record_labels` returned, when the caller has it
+        """
+        return plan_subjects(
+            self, analysis, spans=spans, force_references=force_references, record_labels=record_labels
+        )
 
     def changed_turbines(
         self,

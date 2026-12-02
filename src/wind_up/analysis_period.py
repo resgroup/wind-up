@@ -559,6 +559,70 @@ def plan_analysis(
     )
 
 
+def plan_toggle(
+    layout: Layout,
+    *,
+    turbine: str,
+    span: Window,
+    works: Mapping[str, Sequence[Window]],
+    valid: pd.DataFrame,
+    candidates: Sequence[str],
+    settings: PlanSettings = DEFAULT_PLAN_SETTINGS,
+) -> AnalysisPlan:
+    """Return a toggled turbine's plan over its toggle ``span``: every eligible candidate is a power reference.
+
+    The span is used as given. There is no search, no cut to ``settings.k`` and no pool rule; ``min_side``
+    does not apply. The plan's works window is the span's start, its ``pre`` none and its ``post`` the
+    turbine's time valid for uplift over the span.
+
+    :param layout: every turbine, rotor diameters included
+    :param turbine: the toggled turbine
+    :param span: ``[start, end)`` of its toggle phase
+    :param works: every other turbine's works windows; a candidate with one inside the span is not eligible
+    :param valid: timestamps x turbines, True where a record is valid for uplift
+    :param candidates: the turbines that may be power references
+    :param settings: the reference share, distance limit and ranking
+    :raises ValueError: when no candidate is eligible
+    """
+    start, end = span
+    timeline = _Timeline(
+        layout,
+        turbine=turbine,
+        works={**works, turbine: [(start, start)]},
+        valid=valid,
+        candidates=candidates,
+        settings=settings,
+    )
+    references = tuple(timeline.usable_eligible(start, end))
+    if not references:
+        msg = f"{turbine}: no candidate is an eligible power reference over its toggle {start}..{end}"
+        raise ValueError(msg)
+    waking_only = {
+        other: timeline.why_not(other, start=start, end=end)
+        for other in timeline.distances_d
+        if other not in references
+    }
+    return AnalysisPlan(
+        turbine=turbine,
+        start=start,
+        end=end,
+        works=(start, start),
+        pre=pd.Timedelta(0),
+        post=timeline.valid_time(turbine, start=start, end=end),
+        power_references=references,
+        reserves=(),
+        waking_only=waking_only,
+        distances_d=timeline.distances_d,
+        forced=(),
+        declared=False,
+        pool_rule_met=True,
+        pool_rule_reason="",
+        k=len(references),
+        costs=timeline.costs,
+        settings=settings,
+    )
+
+
 def _length(length: pd.Timedelta, *, digits: int | None = None) -> str:
     """Return ``length`` in months, or in days when it is under a month."""
     if length < MONTH:

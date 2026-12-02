@@ -84,6 +84,7 @@ Useful members:
 | `modifications` | The modifications, in declaration order |
 | `timeline(turbine)` | Every change's entries on the turbine, by start: `(change, kind, start, end, state)` |
 | `measured(analysis)` | The modification an analysis measures |
+| `plan(analysis)` | Each subject's span and power references ([below](#planning-an-analysis)) |
 | `subjects_of(analysis)`, `references_of(analysis)` | The turbines an analysis measures and its candidate references, with the defaults resolved |
 | `check(analysis)` | Raises when the analysis names a change, turbine, measurement or label the facts do not hold |
 | `comparison_sides(analysis, record_labels=...)` | The side of the analysis's comparison each record is on: `on`, `off` or `neither` |
@@ -274,7 +275,7 @@ One question asked of the facts.
 | Field | Default | Meaning |
 |---|---|---|
 | `name` | | The analysis's name, for output folders and warnings |
-| `changes` | | The name of the modification measured; a sequence of names is stored as a tuple, but a method measures one modification |
+| `changes` | | The name of the modification measured, or several names, stored as a tuple. The planner measures several together; a method measures one |
 | `subjects` | every turbine the modification affects | The turbines measured, together |
 | `references` | every turbine unchanged over the period | The candidate references: turbines, and masts or LiDARs by name |
 | `period` | `(None, None)` | `(start, end)`, either side `None` for open |
@@ -283,6 +284,8 @@ One question asked of the facts.
 | `report` | both | The uplifts wanted: `"aep"`, `"campaign"` or both |
 | `combination` | `"inverse_variance"` | How a group of subjects' uplifts combine into the analysis's |
 | `placebo_timing` | none | Toggle only: a toggle that a reference turbine never applied, to measure it as a placebo |
+| `mode` | `None` | `"prepost"` or `"toggle"`; `None` is toggle when a measured modification toggles a subject within the period, prepost otherwise. A trial followed by a rollout is measured either way: the trial with `"toggle"`, the rollout with `"prepost"` |
+| `plan_settings` | `DEFAULT_PLAN_SETTINGS` | How each subject's span and power references are chosen (`wind_up.analysis_period.PlanSettings`). A campaign with less than three months before its changeover needs a lower `min_side` |
 
 **Subjects and references.** A subject must be a turbine the analysis's modification affects, and
 no turbine is both subject and reference. A default reference is a turbine that holds one constant
@@ -306,6 +309,33 @@ references as its references, and it stays a reference of the real subjects. Its
 `per_turbine` is marked `placebo` and is left out of the analysis's uplift, of `actual_energy`
 and of `combine_subjects`. A placebo that reads far from zero, against its sigma, questions the
 analysis; `combine_placebos` gives the placebo turbines' uplift together.
+
+### Planning an analysis
+
+`facts.plan(analysis)` gives each subject its span and power references from the change timelines,
+and returns a `Plans`: `plans` (subject to `AnalysisPlan`), `unplanned` (subject to the reason) and
+`warnings`.
+
+- **Prepost.** A subject's changeover runs from its last record with every measured modification
+  off to its first with all of them on, within `period`; a toggle phase counts as part of the
+  changeover. A subject with no such switch, or more than one, is unplanned with a high warning
+  that asks for a `period` holding one switch. The span is searched for around the changeover by
+  `plan_settings`: inside `period`, and between the nearest switches of the subject's other
+  modifications, so an earlier change bounds its start and a later change its end.
+- **Toggle.** A subject's span is its toggle phase within `period`. A switch of another
+  modification inside it cuts the span to the longest stretch between switches, with a medium
+  warning. Every eligible candidate is a power reference: there is no cut to `k` and no pool rule.
+  A toggle analysis measures one modification.
+- **Candidates and eligibility.** The candidates are the analysis's turbine references, or every
+  other turbine. A candidate is eligible when no modification switches it inside the span, so one
+  changed before the span can serve, when it is valid for uplift over `reference_share` of the
+  span, and when it is within `max_reference_distance_d`.
+- **What only removes records.** Operating conditions, data issues and the analyst's labels make
+  records not valid for uplift, which shortens a side without ending the span.
+
+`plan(analysis, spans={subject: (start, end)})` uses a span as given instead of searching for one;
+with `force_references=True` every candidate valid for uplift over enough of it is a power
+reference even when a change of its overlaps the span.
 
 ## Methods and their output
 
@@ -338,6 +368,7 @@ imports change when the methods move.
 | `labeled_rows` | Every subject's records with the method's selection |
 | `reference_uplifts`, `screen_passes`, `selection_accounting`, `uncertainty_diagnostics` | A method's own diagnostics; `None` from a method that has none |
 | `warnings` | The analysis warnings the estimate raised |
+| `plans` | Each subject's plan, from a method that plans; `None` otherwise |
 | `actual_energy` | The energy the subjects produced with the modification on |
 
 A figure is NaN when it was not asked for or the method cannot give it; `warnings` says which.

@@ -9,15 +9,18 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
+from benchmarking.campaigns.context import campaign_facts, upgrade_of
 from benchmarking.harness.wind_rose import era5_rose, rose_label
 from benchmarking.synthetic import treated_mask
-from wind_up.analysis_period import DEFAULT_PLAN_SETTINGS, AnalysisPlan, PlanSettings, plan_analysis, valid_extents
+from wind_up.analysis import AnalysisSpec
+from wind_up.analysis_period import DEFAULT_PLAN_SETTINGS, AnalysisPlan, PlanSettings, valid_extents
 from wind_up.operating_state import (
     VALID_UPLIFT_COL,
     OperatingStateConfig,
     apply_declarations,
     label_operating_states,
 )
+from wind_up.planning import uplift_validity
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -66,18 +69,6 @@ def with_wake_ranking(
         rose=era5_rose(era5_df),
         rose_source=rose_label(era5_df, source=source),
     )
-
-
-def uplift_validity(scada_df: pd.DataFrame, *, turbine_col: str) -> pd.DataFrame:
-    """Timestamps x turbines from a labelled long frame: True where the record is valid for uplift.
-
-    Every timestamp of the frame is a row; a turbine without a record there is False.
-    """
-    index = pd.DatetimeIndex(pd.unique(scada_df.index)).sort_values()
-    rows = scada_df[[turbine_col, VALID_UPLIFT_COL]]
-    rows = rows[~pd.MultiIndex.from_arrays([rows.index, rows[turbine_col].astype(str)]).duplicated()]
-    wide = rows.pivot_table(index=rows.index, columns=turbine_col, values=VALID_UPLIFT_COL, aggfunc="first")
-    return wide.reindex(index).fillna(value=False).astype(bool).rename(columns=str)
 
 
 def labelled_scada(spec: CampaignSpec, frame: pd.DataFrame, *, columns: ColumnSchema) -> pd.DataFrame:
@@ -145,17 +136,6 @@ def other_works(spec: CampaignSpec, turbine: str) -> list[Window]:
     return [(w0, w1) for w0, w1 in windows if not w0 <= changeover <= w1]
 
 
-def extent_around_works(extent: Window, *, upgrade: Window, others: Sequence[Window]) -> Window:
-    """Return ``extent`` cut to between the nearest of ``others`` before ``upgrade`` and after it."""
-    first, last = extent
-    for w0, w1 in others:
-        if w1 <= upgrade[0]:
-            first = max(first, w1)
-        elif w0 >= upgrade[1]:
-            last = min(last, w0)
-    return first, last
-
-
 def plans_for(
     spec: CampaignSpec,
     scada_df: pd.DataFrame,
@@ -182,7 +162,8 @@ def plans_for(
     :param possible_changes: each turbine's indicators of an undeclared change; one inside a plan's
         periods is reported as a warning against that turbine
     """
-    valid = uplift_validity(labelled_scada(spec, scada_df, columns=columns), turbine_col=spec.turbine_col)
+    labelled = labelled_scada(spec, scada_df, columns=columns)
+    valid = uplift_validity(labelled, turbine_col=spec.turbine_col)
     extents = valid_extents(valid)
     record = _record(valid)
     works = campaign_works(spec)
@@ -193,6 +174,8 @@ def plans_for(
         candidates = [
             r for r in dict.fromkeys([*spec.candidate_references, *spec.upgraded_turbines]) if r not in excluded
         ]
+    facts = campaign_facts(spec, labelled, columns=columns)
+    known = set(facts.turbine_names)
 
     plans: dict[str, AnalysisPlan] = {}
     unplanned: dict[str, str] = {}
@@ -200,27 +183,25 @@ def plans_for(
     for turbine in sorted(spec.upgraded_turbines):
         span = _within_record(spec.period_for(turbine), record=record, turbine=turbine)
         others = other_works(spec, turbine)
-        # The test turbine's own records are cut so that neither period holds another of its changes.
-        own_valid = valid
-        if others and turbine in extents:
-            first, last = extent_around_works(extents[turbine], upgrade=works[turbine][0], others=others)
-            own_valid = valid.copy()
-            own_valid[turbine] &= (valid.index >= first) & (valid.index < last)
-        try:
-            plan = plan_analysis(
-                spec.layout,
-                turbine=turbine,
-                works=works,
-                valid=own_valid,
-                candidates=candidates,
-                span=span,
-                allow_works_overlap=candidates if spec.references_declared and span is not None else (),
-                settings=settings,
-            )
-        except ValueError as exc:
-            logger.warning("%s is not analysed: %s", turbine, exc)
-            unplanned[turbine] = str(exc)
+        analysis = AnalysisSpec(
+            name=turbine,
+            changes=upgrade_of(spec, turbine),
+            subjects=[turbine],
+            references=[r for r in candidates if r != turbine and r in known],
+            mode=spec.mode,
+            plan_settings=settings,
+        )
+        planned = facts.plan(
+            analysis,
+            spans=None if span is None else {turbine: span},
+            force_references=spec.references_declared,
+            record_labels=labelled,
+        )
+        if turbine in planned.unplanned:
+            logger.warning("%s is not analysed: %s", turbine, planned.unplanned[turbine])
+            unplanned[turbine] = planned.unplanned[turbine]
             continue
+        plan = planned.plans[turbine]
         for reference in plan.forced:
             logger.warning("%s: declared reference %s is used although its works overlap the span", turbine, reference)
         logger.info(
