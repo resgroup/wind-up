@@ -657,3 +657,75 @@ def test_a_schedule_started_before_its_phase_signals_from_the_phase_on() -> None
     assert trial.signal_span() == (at(2), at(4) - pd.Timedelta(1, unit="ns"))
     assert trial.change_windows("T1", first_record=at(0)) == [(at(2), at(2)), (at(4), at(4))]
     assert trial.datum(first_record=at(0)) == at(0)
+
+
+# ---- Change: the switch an analysis measures ----------------------------------------------------
+
+
+def test_the_transition_of_a_date_is_the_date_widened_to_its_installation_window() -> None:
+    assert permanent().transition("T1") == (at(3), at(3))
+    fitted = permanent(installation_windows={"T1": [(at(2.5), at(3.5))]})
+    assert fitted.transition("T1") == (at(2.5), at(3.5))
+
+
+def test_the_transition_runs_from_the_last_off_to_the_first_on() -> None:
+    staged = modification(timing=[(at(1), NEITHER), (at(2), OFF), (at(3), NEITHER), (at(4), ON)])
+    assert staged.transition("T1") == (at(3), at(4))
+
+
+def test_a_trial_is_part_of_the_rollouts_transition() -> None:
+    schedule = ToggleSchedule(period=pd.Timedelta(hours=1))
+    trial = modification(name="control", timing=[(at(1), schedule), (at(3), ON)])
+    assert trial.transition("T1") == (at(1), at(3))
+
+
+def test_more_than_one_transition_asks_for_a_period() -> None:
+    rolled_back = modification(timing=[(at(1), ON), (at(2), OFF), (at(3), ON)])
+    with pytest.raises(ValueError, match="switches 'T1' 3 times; give the analysis a period"):
+        rolled_back.transition("T1")
+    assert rolled_back.transition("T1", within=(at(2.5), None)) == (at(3), at(3))
+    assert rolled_back.transition("T1", within=(None, at(1.5))) == (at(1), at(1))
+
+
+def test_no_transition_within_the_period_raises() -> None:
+    with pytest.raises(ValueError, match=r"does not switch 'T1' from off to on within"):
+        permanent().transition("T1", within=(at(4), None))
+    with pytest.raises(ValueError, match="does not switch 'T2' from off to on"):
+        permanent().transition("T2")
+    with pytest.raises(ValueError, match="switches 'T1' 2 times"):
+        modification(timing=[(at(1), ON), (at(2), OFF)]).transition("T1")
+
+
+def test_the_toggle_window_runs_from_the_signals_start_to_the_phases_end() -> None:
+    schedule = ToggleSchedule(period=pd.Timedelta(hours=1))
+    trial = modification(name="control", timing=[(at(1), schedule), (at(3), ON)])
+    assert trial.toggle_window("T1") == (at(1), at(3))
+    assert trial.toggle_window("T1", within=(at(2), None)) == (at(2), at(3))
+    frame = Change(name="control", kind="modification", turbines=["T1"], timing=toggle_frame(first=6))
+    assert frame.toggle_window("T1") == (INDEX[6], INDEX[-1] + pd.Timedelta(1, unit="ns"))
+    with pytest.raises(ValueError, match="in one phase"):
+        permanent().toggle_window("T1")
+    with pytest.raises(ValueError, match="states no on or off record"):
+        frame.toggle_window("T1", within=(None, at(0.5)))
+
+
+def test_a_spell_in_neither_state_then_a_trial_is_one_transition() -> None:
+    schedule = ToggleSchedule(period=pd.Timedelta(hours=1))
+    staged = modification(timing=[(at(1), NEITHER), (at(2), schedule), (at(3), ON)])
+    assert staged.transition("T1") == (at(1), at(3))
+
+
+def test_a_transition_widens_to_installation_windows_beyond_a_trial() -> None:
+    schedule = ToggleSchedule(period=pd.Timedelta(hours=1))
+    trial = modification(timing=[(at(1), schedule), (at(3), ON)], installation_windows={"T1": [(at(3), at(4))]})
+    assert trial.transition("T1") == (at(1), at(4))
+
+
+def test_the_toggle_window_counts_only_trials_within_the_period() -> None:
+    schedule = ToggleSchedule(period=pd.Timedelta(hours=1))
+    twice = modification(timing=[(at(1), schedule), (at(2), OFF), (at(3), schedule), (at(4), ON)])
+    with pytest.raises(ValueError, match="it has 2"):
+        twice.toggle_window("T1")
+    assert twice.toggle_window("T1", within=(at(2.5), None)) == (at(3), at(4))
+    assert twice.toggle_phases("T1", first_record=at(0)) == [(at(1), at(2)), (at(3), at(4))]
+    assert permanent().toggle_phases("T2", first_record=at(0)) == []

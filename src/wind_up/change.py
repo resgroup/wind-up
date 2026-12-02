@@ -524,6 +524,86 @@ class Change:
             raise ValueError(msg)
         return switches[0]
 
+    def transition(self, turbine: str, *, within: Period = (None, None)) -> Window:
+        """Return ``turbine``'s switch from off to on within ``within``, as ``[start, end)``.
+
+        Phases are cut to ``within``; a toggle phase counts as neither state. The switch runs from the
+        end of the off phase to the start of the on phase, widened to the installation windows that
+        touch it. Raises unless the turbine is off and then on, once.
+        """
+        segments: list[tuple[pd.Timestamp | None, pd.Timestamp | None, str]] = []
+        bounded = self._bounded_phases(turbine) if self.kind == MODIFICATION and self.affects(turbine) else []
+        if not bounded:
+            bounded = [(None, None, OFF)]
+        elif bounded[0][0] is not None:
+            bounded = [(None, bounded[0][0], OFF), *bounded]
+        for phase_start, phase_end, state in bounded:
+            start, end = _clipped(phase_start, phase_end, within=within)
+            if start is not None and end is not None and end <= start:
+                continue
+            label = NEITHER if is_toggle(state) else str(state)
+            if segments and segments[-1][2] == label:
+                segments[-1] = (segments[-1][0], end, label)
+            else:
+                segments.append((start, end, label))
+        definite = [state for _, _, state in segments if state != NEITHER]
+        states = [state for i, state in enumerate(definite) if i == 0 or state != definite[i - 1]]
+        where = _where(within)
+        if states != [OFF, ON]:
+            switches = sum(a != b for a, b in pairwise(states))
+            if switches > 1:
+                msg = (
+                    f"modification {self.name!r} switches {turbine!r} {switches} times{where}; give the analysis a "
+                    "period holding one switch from off to on"
+                )
+            else:
+                msg = f"modification {self.name!r} does not switch {turbine!r} from off to on{where}"
+            raise ValueError(msg)
+        on_start = next(start for start, _, state in segments if state == ON)
+        off_end: pd.Timestamp = [e for _, e, state in segments if state == OFF][-1]  # type: ignore[assignment]
+        on_at: pd.Timestamp = on_start  # type: ignore[assignment]
+        windows = self.installation_windows.get(turbine, ())
+        touching = [(a, b) for a, b in windows if a <= on_at and b >= off_end]
+        return min([off_end, *(a for a, _ in touching)]), max([on_at, *(b for _, b in touching)])
+
+    def toggles_within(self, turbine: str, *, within: Period = (None, None)) -> bool:
+        """Return whether ``turbine`` has a toggle phase overlapping ``within``."""
+        for start, end in (_clipped(s, e, within=within) for s, e, _ in self._toggle_phases(turbine)):
+            if start is None or end is None or start < end:
+                return True
+        return False
+
+    def toggle_window(self, turbine: str, *, within: Period = (None, None)) -> Window:
+        """Return ``turbine``'s toggle phase within ``within``, from its signal's start to the phase's end.
+
+        A phase with no end, and no end to ``within``, ends one tick after its last stated record.
+        Raises unless ``turbine`` has one toggle phase overlapping ``within``, with a stated record in it.
+        """
+        toggles = self._toggle_phases(turbine) if self.kind == MODIFICATION and self.affects(turbine) else []
+        clipped = [(*_clipped(a, b, within=within), timing) for a, b, timing in toggles]
+        clipped = [(a, b, timing) for a, b, timing in clipped if a is None or b is None or a < b]
+        if len(clipped) != 1:
+            msg = (
+                f"modification {self.name!r} does not toggle {turbine!r} in one phase{_where(within)}; "
+                f"it has {len(clipped)}"
+            )
+            raise ValueError(msg)
+        start, end, timing = clipped[0]
+        span = _signal_span(start, end, timing=timing)
+        if span is None or span[0] is None or (end is None and span[1] is None):
+            msg = f"modification {self.name!r} states no on or off record of {turbine!r}{_where(within)}"
+            raise ValueError(msg)
+        return span[0], end if end is not None else span[1] + TICK  # type: ignore[operator]
+
+    def toggle_phases(self, turbine: str, *, first_record: pd.Timestamp) -> list[Window]:
+        """Return the toggle phases of ``turbine``, ``[start, end)``; open at ``first_record`` and far off."""
+        if self.kind != MODIFICATION or not self.affects(turbine):
+            return []
+        ahead = pd.Timestamp(OPEN_END, tz=first_record.tz)
+        return [
+            (first_record if a is None else a, ahead if b is None else b) for a, b, _ in self._toggle_phases(turbine)
+        ]
+
     def change_windows(self, turbine: str, *, first_record: pd.Timestamp) -> list[Window]:
         """Return the windows ``[start, end)`` over which ``turbine`` changed under this modification.
 
@@ -698,6 +778,23 @@ def _same_state(a: PhaseState, b: PhaseState) -> bool:
     if isinstance(a, str) and isinstance(b, str):
         return a == b
     return a is b
+
+
+def _clipped(
+    start: pd.Timestamp | None, end: pd.Timestamp | None, *, within: Period
+) -> tuple[pd.Timestamp | None, pd.Timestamp | None]:
+    """Return ``[start, end)`` cut to ``within``, a side None being open."""
+    low, high = within
+    if low is not None:
+        start = low if start is None else max(start, low)
+    if high is not None:
+        end = high if end is None else min(end, high)
+    return start, end
+
+
+def _where(within: Period) -> str:
+    """Return `` within start..end`` for a bounded ``within``, empty for an open one."""
+    return "" if within == (None, None) else f" within {within[0]}..{within[1]}"
 
 
 def _between(index: pd.DatetimeIndex, start: pd.Timestamp | None, end: pd.Timestamp | None) -> npt.NDArray[np.bool_]:

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
+from wind_up.analysis_period import DEFAULT_PLAN_SETTINGS, AnalysisPlan, PlanSettings
 from wind_up.analysis_warnings import AnalysisWarning
 from wind_up.toggle import ToggleSchedule, validate_toggle_df
 
@@ -28,6 +29,9 @@ REPORTS = (AEP, CAMPAIGN)
 INVERSE_VARIANCE = "inverse_variance"
 NET = "net"
 COMBINATIONS = (INVERSE_VARIANCE, NET)
+PREPOST = "prepost"
+TOGGLE = "toggle"
+MODES = (PREPOST, TOGGLE)
 
 # The step of the method that combines measurements, for the warnings register.
 COMBINE_STEP = 16
@@ -53,9 +57,12 @@ class AnalysisSpec:
     :param changes: the name of the modification measured, or several names; stored as a tuple
     :param subjects: the turbines measured, together; every turbine the modification affects when None
     :param references: the candidate references; every turbine unchanged over the period when None
-    :param period: ``(start, end)``, either side None for open. Left open, a method uses every record
-        it can. Given, no record outside ``[start, end)`` is compared; earlier records stay available
-        as history.
+    :param period: ``(start, end)``, either side None for open: the outer bound of every subject's
+        span. Left open, a method uses every record it can. Given, no record outside ``[start, end)``
+        is compared; earlier records stay available as history.
+    :param mode: ``"prepost"`` or ``"toggle"``; None infers toggle when a measured modification has a
+        toggle phase within the period on a subject, prepost otherwise
+    :param plan_settings: how each subject's span and power references are chosen
     :param include_labels: only a subject's records holding all of these labels are compared
     :param exclude_labels: no subject's record holding any of these labels is compared; references
         keep theirs. A label's ``withholds`` leaves its records out of every turbine's use instead.
@@ -80,6 +87,8 @@ class AnalysisSpec:
     report: Sequence[str] = REPORTS
     combination: str = INVERSE_VARIANCE
     placebo_timing: Mapping[str, ToggleSchedule | pd.DataFrame] = field(default_factory=dict)
+    mode: str | None = None
+    plan_settings: PlanSettings = DEFAULT_PLAN_SETTINGS
 
     def __post_init__(self) -> None:
         """Freeze the collections and reject an analysis that contradicts itself."""
@@ -107,6 +116,9 @@ class AnalysisSpec:
             raise ValueError(msg)
         if not self.report or set(self.report) - set(REPORTS) or len(set(self.report)) != len(self.report):
             msg = f"analysis {self.name!r} reports {list(self.report)}; report is one or both of {list(REPORTS)}"
+            raise ValueError(msg)
+        if self.mode is not None and self.mode not in MODES:
+            msg = f"analysis {self.name!r} has mode {self.mode!r}; mode is one of {list(MODES)} or None"
             raise ValueError(msg)
         if self.combination not in COMBINATIONS:
             msg = f"analysis {self.name!r} combines by {self.combination!r}; combination is one of {list(COMBINATIONS)}"
@@ -166,6 +178,7 @@ class AnalysisOutput:
     :param uncertainty_diagnostics: how the uncertainty was reached, keyed by ``condition`` and
         ``condition_bin``
     :param warnings: the analysis warnings the estimate raised
+    :param plans: each subject's plan, from a method that plans
     """
 
     analysis: AnalysisSpec
@@ -182,6 +195,7 @@ class AnalysisOutput:
     selection_accounting: pd.DataFrame | None = None
     uncertainty_diagnostics: pd.DataFrame | None = None
     warnings: tuple[AnalysisWarning, ...] = ()
+    plans: Mapping[str, AnalysisPlan] | None = None
 
     @property
     def actual_energy(self) -> float:
