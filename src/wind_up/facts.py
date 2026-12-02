@@ -532,6 +532,8 @@ class WindFarmFacts:
         is eligible when no modification switches it inside the span and it is valid for uplift over
         ``reference_share`` of it.
 
+        Raises when the turbine table has no ``rotor_diameter_m``: distances are in rotor diameters.
+
         :param analysis: the analysis to plan
         :param spans: per subject, a span used as given, as the YAML campaign runner declares one: it
             brackets the subject's changeover (a toggle's start), and the power references are ranked

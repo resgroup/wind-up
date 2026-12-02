@@ -75,6 +75,7 @@ def plan_subjects(
 ) -> Plans:
     """Return each subject's plan of ``analysis``; see :meth:`~wind_up.facts.WindFarmFacts.plan`."""
     facts.check(analysis)
+    layout = facts.layout
     mode = mode_of(facts, analysis)
     if mode == TOGGLE and len(analysis.changes) != 1:
         msg = (
@@ -124,7 +125,7 @@ def plan_subjects(
                 changeover = _changeover(measured, subject=subject, within=analysis.period)
             if span is not None or window is None:
                 plans[subject] = plan_analysis(
-                    facts.layout,
+                    layout,
                     turbine=subject,
                     works={**works, subject: [changeover]},
                     valid=_bounded(own_valid, subject=subject, changeover=changeover, switches=switches),
@@ -144,7 +145,7 @@ def plan_subjects(
                         AnalysisWarning(severity="medium", step=PLAN_STEP, turbine=subject, message=message)
                     )
                 plans[subject] = plan_toggle(
-                    facts.layout,
+                    layout,
                     turbine=subject,
                     span=stretch,
                     works=works,

@@ -11,6 +11,7 @@ import pytest
 
 from tests.wind_up.record_states import generic_states
 from wind_up.analysis import CAMPAIGN, PER_TURBINE_COLUMNS, AnalysisSpec
+from wind_up.analysis_period import PlanSettings
 from wind_up.change import Change
 from wind_up.facts import WindFarmFacts
 from wind_up.labels import Label
@@ -34,6 +35,7 @@ def _turbines(names: list[str]) -> pd.DataFrame:
             "latitude": [57.5 + 0.005 * i for i in range(len(names))],
             "longitude": -3.0,
             "rated_power_kw": _RATED_KW,
+            "rotor_diameter_m": 100.0,
         }
     )
 
@@ -203,7 +205,8 @@ def test_a_subject_that_cannot_be_measured_is_a_row_of_nan_and_a_warning() -> No
     r1 = scada[scada[_TURBINE_COL] == "R1"]
     extra = pd.concat([r1.assign(**{_TURBINE_COL: f"R{i}"}) for i in range(3, 10)])
     facts = _facts(pd.concat([scada, extra]).sort_index(kind="stable"))
-    (out,) = _new(facts, AnalysisSpec(name="x", changes="control"))
+    wide = PlanSettings(max_reference_distance_d=100.0)
+    (out,) = _new(facts, AnalysisSpec(name="x", changes="control", plan_settings=wide))
     assert math.isnan(out.campaign_uplift)
     assert out.per_turbine["turbine"].tolist() == ["T1"]
     assert out.per_turbine.drop(columns=["turbine", "placebo"]).isna().all(axis=None)
@@ -306,3 +309,23 @@ def test_a_placebo_turbine_is_measured_against_its_timing_and_left_out_of_the_up
     assert out.campaign_uplift == without.campaign_uplift
     assert rows.loc["T1", "campaign_uplift"] == without.campaign_uplift
     assert rows.loc["R1", "campaign_uplift"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_subjects_with_different_toggle_phases_are_each_measured_over_their_own() -> None:
+    scada, schedule = _noisy_toggle_case()
+    scada = _second_subject(scada)
+    index = pd.DatetimeIndex(scada.index.unique()).sort_values()
+    rollout = index[len(index) // 2]
+    control = Change(
+        name="control",
+        kind="modification",
+        turbines=["T1", "T2"],
+        timing={"T1": schedule, "T2": [(index[0], schedule), (rollout, "on")]},
+    )
+    facts = _facts(scada, subjects=("T1", "T2"), changes=[control])
+    (out,) = _new(facts, AnalysisSpec(name="both", changes="control", references=["R1", "R2"]))
+    assert out.plans["T1"].end > rollout
+    assert out.plans["T2"].end == rollout
+    measured = out.labeled_rows[out.labeled_rows["used"]]
+    assert measured.loc[measured["turbine"] == "T2"].index.max() < rollout
+    assert measured.loc[measured["turbine"] == "T1"].index.max() > rollout

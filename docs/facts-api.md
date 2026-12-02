@@ -44,7 +44,7 @@ Contents: [WindFarmFacts](#windfarmfacts) · [ColumnSchema](#columnschema) · [C
 | `records` | `DataFrame` on a time index | Long-format SCADA as measured: one row per turbine and timestamp, every year supplied, nothing dropped |
 | `columns` | `ColumnSchema` | Which column of `records` holds each signal ([below](#columnschema)) |
 | `timebase` | `Timedelta` | The records' period, for example 10 minutes |
-| `turbines` | `DataFrame` | One row per turbine: `name`, `latitude`, `longitude`, `rated_power_kw`; `rotor_diameter_m` and `hub_height_m` when a method needs them |
+| `turbines` | `DataFrame` | One row per turbine: `name`, `latitude`, `longitude`, `rated_power_kw`; `rotor_diameter_m` to plan an analysis (every method that plans needs it) and `hub_height_m` when a method needs it |
 | `changes` | sequence of `Change` | What happened to the turbines ([below](#change)): at least one modification, and any operating conditions and data issues; each change has its own name |
 | `operating_states` | `OperatingStateConfig` | The site's own operating states; wind-up's generic rules alone when omitted |
 | `labels` | sequence of `Label` | The analyst's own labels ([below](#label)) |
@@ -435,6 +435,7 @@ turbines = pd.DataFrame(
         "latitude": [55.0, 55.0, 55.0],
         "longitude": [-3.0, -2.995, -2.99],
         "rated_power_kw": 2000.0,
+        "rotor_diameter_m": 90.0,
     }
 )
 controller = Change(
