@@ -124,7 +124,7 @@ def fixture_campaign(
         upgraded_turbines=[FIXTURE_TEST_WTG],
         upgrade_timing=timing,
         candidate_references=list(FIXTURE_REFERENCES),
-        upgrades=list(UPLIFT),
+        changes=list(UPLIFT),
         faults=faults,
         layout=layout_from_coords(
             coords if coords is not None else hot_coords(FIXTURE_TURBINES),

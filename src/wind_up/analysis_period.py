@@ -201,7 +201,9 @@ def _flips(positions: np.ndarray, qualifies: np.ndarray) -> list[int]:
 
 def _timebase(index: pd.DatetimeIndex) -> pd.Timedelta:
     """Return the median step of ``index``; ten minutes for fewer than two records."""
-    return pd.Timedelta(np.median(np.diff(index.to_numpy()))) if len(index) > 1 else pd.Timedelta(minutes=10)
+    if len(index) < 2:  # noqa: PLR2004
+        return pd.Timedelta(minutes=10)
+    return pd.Timedelta(int(np.median(np.diff(index.asi8))), unit=index.unit)
 
 
 @dataclass(frozen=True)
@@ -554,6 +556,77 @@ def plan_analysis(
         pool_rule_met=option.pool_met,
         pool_rule_reason=timeline.pool_reason(start, end),
         k=settings.k,
+        costs=timeline.costs,
+        settings=settings,
+    )
+
+
+def plan_toggle(
+    layout: Layout,
+    *,
+    turbine: str,
+    span: Window,
+    works: Mapping[str, Sequence[Window]],
+    valid: pd.DataFrame,
+    candidates: Sequence[str],
+    settings: PlanSettings = DEFAULT_PLAN_SETTINGS,
+    references_required: bool = True,
+) -> AnalysisPlan:
+    """Return a toggled turbine's plan over its toggle ``span``: every eligible candidate is a power reference.
+
+    The span is used as given. There is no search, no cut to ``settings.k`` and no pool rule; ``min_side``
+    does not apply. The plan's works window is the span's start, its ``pre`` none and its ``post`` the
+    turbine's time valid for uplift over the span.
+
+    :param layout: every turbine, rotor diameters included
+    :param turbine: the toggled turbine
+    :param span: ``[start, end)`` of its toggle phase
+    :param works: every other turbine's works windows; a candidate with one inside the span is not eligible
+    :param valid: timestamps x turbines, True where a record is valid for uplift
+    :param candidates: the turbines that may be power references
+    :param settings: the reference share, distance limit and ranking
+    :param references_required: raise when no candidate is eligible
+    :raises ValueError: when the turbine has no record valid for uplift over the span, or no candidate is
+        eligible and ``references_required``
+    """
+    start, end = span
+    timeline = _Timeline(
+        layout,
+        turbine=turbine,
+        works={**works, turbine: [(start, start)]},
+        valid=valid,
+        candidates=candidates,
+        settings=settings,
+    )
+    post = timeline.valid_time(turbine, start=start, end=end)
+    if post <= pd.Timedelta(0):
+        msg = f"{turbine}: no record is valid for uplift over its toggle {start}..{end}"
+        raise ValueError(msg)
+    references = tuple(timeline.usable_eligible(start, end))
+    if not references and references_required:
+        msg = f"{turbine}: no candidate is an eligible power reference over its toggle {start}..{end}"
+        raise ValueError(msg)
+    waking_only = {
+        other: timeline.why_not(other, start=start, end=end)
+        for other in timeline.distances_d
+        if other not in references
+    }
+    return AnalysisPlan(
+        turbine=turbine,
+        start=start,
+        end=end,
+        works=(start, start),
+        pre=pd.Timedelta(0),
+        post=post,
+        power_references=references,
+        reserves=(),
+        waking_only=waking_only,
+        distances_d=timeline.distances_d,
+        forced=(),
+        declared=False,
+        pool_rule_met=True,
+        pool_rule_reason="",
+        k=len(references),
         costs=timeline.costs,
         settings=settings,
     )

@@ -35,12 +35,18 @@ import yaml
 from benchmarking.baselines.dump_hot_v0_inputs import STEER_TABLE, STEERING_USED_LABEL
 from benchmarking.synthetic.sources.hill_of_towie import hill_of_towie_fields
 from wind_up.analysis import AnalysisSpec
-from wind_up.facts import NonTurbineMeasurement, Reanalysis, Upgrade, WindFarmFacts
+from wind_up.analysis_period import PlanSettings
+from wind_up.change import Change
+from wind_up.facts import NonTurbineMeasurement, Reanalysis, WindFarmFacts
 from wind_up.labels import Label
 from wind_up.methods.binned_power_curve import BinnedPowerCurveMethod
 from wind_up.schema import ColumnSchema
 
 TIMEBASE = pd.Timedelta(minutes=10)
+# Plan settings that keep the whole analysis period: 0.x read the period as given.
+WHOLE_PERIOD = PlanSettings(
+    pre_cap=pd.Timedelta(days=3650), side_cap=pd.Timedelta(days=3650), max_reference_distance_d=100.0
+)
 # The mean of the three blade pitch columns, the pitch the reference runs read.
 PITCH_MEAN_COL = "mean_wtc_PitcPosA_B_C"
 BLADE_PITCH_COLS = ("wtc_PitcPosA_mean", "wtc_PitcPosB_mean", "wtc_PitcPosC_mean")
@@ -108,8 +114,17 @@ def _reanalysis(inputs: Path) -> list[Reanalysis]:
     ]
 
 
-def _exclusions(rows: list) -> list[tuple]:
-    return [(None if who == "ALL" else who, utc(a), utc(b)) for who, a, b in rows]
+def _exclusions(rows: list) -> list[Change]:
+    return [
+        Change(
+            name=f"exclusion {i}",
+            kind="data_issue",
+            turbines=None if who == "ALL" else [who],
+            timing=(utc(a), utc(b)),
+            withholds="all",
+        )
+        for i, (who, a, b) in enumerate(rows)
+    ]
 
 
 def _north_offsets(rows: list) -> list[tuple]:
@@ -119,9 +134,18 @@ def _north_offsets(rows: list) -> list[tuple]:
 def _run(
     method: BinnedPowerCurveMethod, facts: WindFarmFacts, analyses: list[AnalysisSpec], *, out: Path, config_only: bool
 ) -> None:
+    labels = facts.record_labels() if config_only else None
     for analysis in analyses:
         if config_only:
-            config = method._config(facts, analysis, use_lt_distribution="aep" in analysis.report)  # noqa: SLF001
+            planned = facts.plan(analysis, record_labels=labels)
+            if planned.unplanned:
+                print(analysis.name, "unplanned:", planned.unplanned, flush=True)  # noqa: T201
+                continue
+            subjects = facts.subjects_of(analysis)
+            plan = planned.plans[subjects[0]]
+            config = method._config(  # noqa: SLF001
+                facts, analysis, plan=plan, subjects=subjects, use_lt_distribution="aep" in analysis.report
+            )
             config.save_json(out / "configs" / f"{analysis.name}.json")
             continue
         if (out / "results" / f"{analysis.name}_per_turbine.csv").exists():
@@ -150,20 +174,26 @@ def t13(inputs: Path, *, hot_repo: Path, out: Path, config_only: bool) -> None:
         columns=COLUMNS,
         timebase=TIMEBASE,
         turbines=_turbines(inputs),
-        upgrades=[Upgrade(name="AeroUp", turbines=["T13"], timing=utc(raw["upgrade_first_dt_utc_start"]))],
-        exclusions=_exclusions(raw["exclusion_periods_utc"]),
+        changes=[
+            Change(name="AeroUp", kind="modification", turbines=["T13"], timing=utc(raw["upgrade_first_dt_utc_start"])),
+            *_exclusions(raw["exclusion_periods_utc"]),
+        ],
         north_offsets=_north_offsets(
             yaml.safe_load((cfg / "northing/optimized_northing_corrections.yaml").read_text())
         ),
         reanalysis=_reanalysis(inputs),
     )
+    upgrade = utc(raw["upgrade_first_dt_utc_start"])
+    # The period starts with 0.x's mirrored before period, which the option places as 0.x did.
+    before = upgrade - pd.DateOffset(years=raw["years_offset_for_pre_period"])
     analysis = AnalysisSpec(
         name=raw["assessment_name"],
-        upgrade="AeroUp",
+        changes="AeroUp",
         subjects=["T13"],
         references=raw["ref_wtgs"],
-        period=(None, utc(raw["analysis_last_dt_utc_start"]) + TIMEBASE),
+        period=(before, utc(raw["analysis_last_dt_utc_start"]) + TIMEBASE),
         report="aep",
+        plan_settings=WHOLE_PERIOD,
     )
     options = {
         k: raw[k]
@@ -210,9 +240,8 @@ def dy(inputs: Path, *, hot_repo: Path, out: Path, which: set[str], config_only:
         )
     steers = pd.read_csv(inputs / STEER_TABLE)
     timing = {
-        "timing": toggle,
+        "timing": [(toggle.index.min(), "neither"), (utc(raw["upgrade_first_dt_utc_start"]), toggle)],
         "settling_time": pd.Timedelta(seconds=raw["toggle"]["toggle_change_settling_filter_seconds"]),
-        "upgrade_state_overrides": [(None, toggle.index.min(), utc(raw["upgrade_first_dt_utc_start"]), "neither")],
     }
     controlled = [t for t in raw["test_wtgs"] if t != "T07"]
     steered = sorted({*steers["upwind_wtg"], *steers["downwind_wtg"]})
@@ -221,11 +250,11 @@ def dy(inputs: Path, *, hot_repo: Path, out: Path, which: set[str], config_only:
         columns=COLUMNS,
         timebase=TIMEBASE,
         turbines=_turbines(inputs),
-        upgrades=[
-            Upgrade(name="dynamic yaw", turbines=controlled, **timing),
-            Upgrade(name="wake steering", turbines=steered, **timing),
+        changes=[
+            # One controller toggled every controlled and steered turbine; each analysis measures some of them.
+            Change(name="dynamic yaw", kind="modification", turbines=sorted({*controlled, *steered}), **timing),
+            *_exclusions(yaml.safe_load((cfg / "exclusion_periods/HOT_DY.yaml").read_text())),
         ],
-        exclusions=_exclusions(yaml.safe_load((cfg / "exclusion_periods/HOT_DY.yaml").read_text())),
         labels=[Label(name=STEERING_USED_LABEL, column=STEERING_USED_LABEL)],
         north_offsets=_north_offsets(
             yaml.safe_load((cfg / "northing_corrections/HOT_DY_Design_northing.yaml").read_text())
@@ -262,11 +291,12 @@ def dy(inputs: Path, *, hot_repo: Path, out: Path, which: set[str], config_only:
     if "cc" in which:
         cc = AnalysisSpec(
             name="HOT_dynamic_yaw_CC_only",
-            upgrade="dynamic yaw",
+            changes="dynamic yaw",
             subjects=controlled,
             references=references,
             exclude_labels=[STEERING_USED_LABEL],
             period=(None, end),
+            plan_settings=WHOLE_PERIOD,
             report="aep",
         )
         # 0.7.1 dropped the steering records before preprocessing, so they leave the long-term distribution too.
@@ -281,10 +311,11 @@ def dy(inputs: Path, *, hot_repo: Path, out: Path, which: set[str], config_only:
             analyses = [
                 AnalysisSpec(
                     name=f"{steer.upwind_wtg}_{steer.downwind_wtg}_{ref}",
-                    upgrade="wake steering",
+                    changes="dynamic yaw",
                     subjects=subjects,
                     references=[ref],
                     period=(None, end),
+                    plan_settings=WHOLE_PERIOD,
                     report="campaign",
                 )
                 for ref in references

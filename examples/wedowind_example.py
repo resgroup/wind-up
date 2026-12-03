@@ -43,7 +43,9 @@ from geographiclib.geodesic import Geodesic
 from matplotlib import pyplot as plt
 from pydantic import BaseModel, Field
 
-from wind_up import AnalysisSpec, Label, NonTurbineMeasurement, Reanalysis, Upgrade, WindFarmFacts
+from wind_up import AnalysisSpec, Label, NonTurbineMeasurement, Reanalysis, WindFarmFacts
+from wind_up.analysis_period import PlanSettings
+from wind_up.change import Change
 from wind_up.labels import ALL_USES
 from wind_up.schema import ColumnSchema
 from wind_up_v0.constants import OUTPUT_DIR, PROJECTROOT_DIR
@@ -337,7 +339,7 @@ def main_wedowind_analysis(
     upgraded = raw.index[raw[UPGRADE_STATUS] > 0]
     post_first, post_last = upgraded.min(), upgraded.max()
     history_start = max(raw.index.min(), post_first - pd.DateOffset(years=1))
-    upgrade = Upgrade(name=analysis_name, turbines=[TEST_TURBINE], timing=post_first)
+    upgrade = Change(name=analysis_name, kind="modification", turbines=[TEST_TURBINE], timing=post_first)
 
     # Rated power and rotor diameter are based on Table 5.1 of Data Science for Wind Energy (Yu Ding 2020).
     facts = WindFarmFacts(
@@ -350,18 +352,30 @@ def main_wedowind_analysis(
             rated_power_kw=RATED_POWER_KW,
             rotor_diameter_m=ROTOR_DIAMETER_M,
         ),
-        upgrades=[upgrade],
+        changes=[upgrade],
         labels=[UNUSABLE_DIRECTION, REFERENCE_SECTOR],
         non_turbine_measurements=[mast],
         reanalysis=[create_synthetic_reanalysis(history_start)],
     )
     analysis = AnalysisSpec(
         name=analysis_name,
-        upgrade=upgrade.name,
+        changes=upgrade.name,
         references=[REF_TURBINE],
         include_labels=[REFERENCE_SECTOR.name],
         period=(history_start, post_last + TIMEBASE),
         report="aep",
+        # One declared reference 22 rotor diameters away with records for under half the period, the
+        # whole period, and few records in the reference sector.
+        plan_settings=PlanSettings(
+            max_reference_distance_d=30.0,
+            reference_share=0.3,
+            pre_cap=pd.Timedelta(days=3650),
+            side_cap=pd.Timedelta(days=3650),
+            min_side=pd.Timedelta(days=1),
+            pool_size=1,
+            pool_min_eligible=1,
+            min_references=1,
+        ),
     )
     method = BinnedPowerCurveMethod(
         options={

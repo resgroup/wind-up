@@ -21,7 +21,6 @@ from wind_up.analysis import (
     PER_TURBINE_COLUMNS,
     AnalysisOutput,
     combine_subjects,
-    subjects_only,
 )
 from wind_up.analysis_warnings import AnalysisWarning
 from wind_up.farm import TurbineUplift, farm_uplift
@@ -253,9 +252,13 @@ def subject_records(
     chosen = named if n_references is None else named[:n_references]
     references = [r for r in chosen if r in held]
     reserves = [r for r in named[len(chosen) :] if r in held]
-    upgrade = facts.upgrade(analysis.upgrade)
+    modification = facts.measured(analysis)
     if timing is None:
-        timing = upgrade.toggle_timing(subject) if upgrade.mode == "toggle" else upgrade.changeover(subject)[1]
+        timing = (
+            modification.toggle_timing(subject)
+            if modification.mode == "toggle"
+            else modification.changeover(subject)[1]
+        )
     if valid_for_uplift is None:
         valid_for_uplift = pd.DataFrame(
             {t: ~_inside(index, _installation_windows(facts, t)) for t in sorted(present)}, index=index, dtype=bool
@@ -278,7 +281,7 @@ def subject_records(
         coords=coords,
         reserve_references=reserves,
         changed_turbines=facts.changed_turbines(analysis, subject=subject, span=(start, span_end)),
-        works=None if upgrade.mode == "toggle" else upgrade.changeover(subject),
+        works=None if modification.mode == "toggle" else modification.changeover(subject),
     )
 
 
@@ -300,8 +303,8 @@ def with_states(records: pd.DataFrame, *, record_labels: pd.DataFrame, turbine_c
 
 
 def _installation_windows(facts: WindFarmFacts, turbine: str) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
-    """Return ``turbine``'s installation windows under every upgrade."""
-    return [w for upgrade in facts.upgrades for w in upgrade.installation_windows.get(turbine, ())]
+    """Return ``turbine``'s installation windows under every modification."""
+    return [w for modification in facts.modifications for w in modification.installation_windows.get(turbine, ())]
 
 
 def _inside(index: pd.DatetimeIndex, windows: Iterable[tuple[pd.Timestamp, pd.Timestamp]]) -> np.ndarray:
@@ -352,7 +355,7 @@ def group_output(
 ) -> AnalysisOutput:
     """Return the analysis's output from each subject's measurement, or why it could not be measured.
 
-    One subject gives the analysis its uplift and sigma. The ``net`` combination of several measured
+    One measured subject gives the analysis its uplift and sigma. The ``net`` combination of several measured
     subjects gives the uplift of their energy on the upgrade, leaving out any whose energy is unknown,
     and no sigma. Methods that support ``inverse_variance`` use :func:`combine_subjects` for that
     combination; others give the net result with a warning. A subject not measured is a row of NaN
@@ -368,19 +371,22 @@ def group_output(
     rows: list[dict[str, object]] = []
     weights: list[TurbineUplift] = []
     measured: dict[str, SubjectMeasurement] = {}
+    placebo_for = ", ".join(t for t in measurements if t not in placebo)
     for subject, measurement in measurements.items():
         is_placebo = subject in placebo
+        tested_for = placebo_for if is_placebo else None
         if isinstance(measurement, str):
             severity: Severity = "medium" if is_placebo else "high"
             message = f"{PLACEBO_NOT_MEASURED if is_placebo else NOT_MEASURED}{measurement}"
             found.append(AnalysisWarning(severity=severity, step=MEASURE_STEP, turbine=subject, message=message))
-            empty = {c: np.nan for c in PER_TURBINE_COLUMNS if c not in ("turbine", "placebo")}
-            rows.append({"turbine": subject, **empty, "placebo": is_placebo})
+            empty = {c: np.nan for c in PER_TURBINE_COLUMNS if c not in ("turbine", "placebo", "placebo_for")}
+            rows.append({"turbine": subject, **empty, "placebo": is_placebo, "placebo_for": tested_for})
             continue
         row = measured_row(
             subject, measurement=measurement, power_col=facts.columns.active_power, timebase=facts.timebase
         )
         row["placebo"] = is_placebo
+        row["placebo_for"] = tested_for
         rows.append(row)
         if is_placebo:
             continue
@@ -401,14 +407,14 @@ def group_output(
     if not measured:
         message = f"{name} measured none of the subjects {[t for t in measurements if t not in placebo]}"
         found.append(AnalysisWarning(severity="high", step=MEASURE_STEP, turbine="all", message=message))
-    elif supports_inverse_variance and analysis.combination == INVERSE_VARIANCE and len(subjects_only(per_turbine)) > 1:
-        uplift, sigma = _inverse_variance_campaign(
-            AnalysisOutput(analysis=analysis, per_turbine=per_turbine), name=name, warnings=found
-        )
     elif len(measured) == 1:
         (only,) = measured.values()
         uplift = float(only.p50_overall)
         sigma = np.nan if only.sigma_overall is None else float(only.sigma_overall)
+    elif supports_inverse_variance and analysis.combination == INVERSE_VARIANCE:
+        uplift, sigma = _inverse_variance_campaign(
+            AnalysisOutput(analysis=analysis, per_turbine=per_turbine), name=name, warnings=found
+        )
     else:
         uplift = farm_uplift(weights).uplift if weights else np.nan
         message = f"{name} gives no sigma for a group of subjects; each subject's sigma is in per_turbine"

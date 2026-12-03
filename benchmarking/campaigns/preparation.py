@@ -274,7 +274,7 @@ def withhold_settling(scada_df: pd.DataFrame, *, spec: CampaignSpec) -> pd.DataF
     turbines = scada_df[spec.turbine_col].astype(str).to_numpy()
     settling = np.zeros(len(scada_df), dtype=bool)
     for upgrade in campaign_upgrades(spec):
-        for name in upgrade.turbines:
+        for name in upgrade.turbines or ():
             mine = turbines == name
             settling[mine] |= upgrade.settling(index[mine], turbine=name)
     if not settling.any():

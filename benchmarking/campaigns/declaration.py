@@ -229,18 +229,18 @@ class CampaignSpec:
 
 @dataclass
 class SyntheticCampaign:
-    """A declared campaign: its turbines and roles, its timing, and the upgrades to inject.
+    """A declared campaign: its turbines and roles, its timing, and the changes to inject.
 
-    Private to the benchmark -- it holds the injected upgrades, which are the ground truth.
+    Private to the benchmark -- it holds the injected changes, which are the ground truth.
 
     :param upgraded_turbines: turbines to upgrade and estimate
     :param upgrade_timing: changeover timestamp (prepost), ``ToggleSchedule`` (toggle), or ``None``
         when each upgraded turbine is changed at the end of its works window
     :param candidate_references: turbines offered to methods as references
-    :param upgrades: the upgrade callables to inject; empty for a placebo
+    :param changes: the change callables to inject; empty for a placebo
     :param faults: measurement corruptions to inject after the upgrades (an R-series fault such
         as :class:`~benchmarking.synthetic.faults.NorthingStep`). Private ground truth like
-        ``upgrades``: ``CampaignSpec`` never carries them, so a method must cope undeclared.
+        ``changes``: ``CampaignSpec`` never carries them, so a method must cope undeclared.
     :param layout: the farm layout, rotor diameters included
     :param north_offsets: step-applied northing corrections, ``(turbine, from, offset_deg)``;
         ``None`` leaves them to be discovered (see :class:`CampaignSpec`)
@@ -261,7 +261,7 @@ class SyntheticCampaign:
     upgraded_turbines: list[str]
     upgrade_timing: pd.Timestamp | ToggleSchedule | None
     candidate_references: list[str]
-    upgrades: list
+    changes: list
     layout: Layout
     north_offsets: list[tuple[str, pd.Timestamp, float]] | None
     rated_power_kw: float
@@ -315,7 +315,7 @@ class SyntheticCampaign:
         return generate_dataset(
             scada_df=scada_df,
             test_wtgs=[*self.upgraded_turbines, *self.other_upgraded],
-            upgrades=list(self.upgrades),
+            upgrades=list(self.changes),
             mode="toggle" if isinstance(self.upgrade_timing, ToggleSchedule) else "prepost",
             upgrade_timing=self._injection_timing(),
             faults=list(self.faults),

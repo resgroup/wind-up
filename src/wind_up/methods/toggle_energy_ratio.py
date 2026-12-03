@@ -73,6 +73,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.ticker import PercentFormatter
 
+from wind_up.analysis import TOGGLE
 from wind_up.block_bootstrap import (
     BootstrapResult,
     CombinedEstimate,
@@ -83,8 +84,10 @@ from wind_up.conditions import condition_bins, energy_ratio_by_bin, validate_con
 from wind_up.diagnostics import DiagnosticContext, stages, write_common_diagnostics, write_run_config
 from wind_up.filtering import blank_missing
 from wind_up.labels import OFF, ON
+from wind_up.layout import ROTOR_DIAMETER_COL
 from wind_up.method import MethodConfigurationError
 from wind_up.operating_state import VALID_UPLIFT_COL
+from wind_up.planning import mode_of
 from wind_up.subject import (
     BASELINE,
     UPGRADED,
@@ -274,7 +277,7 @@ class ToggleEnergyRatioMethod:
     interleaved campaign on/off blocks, so on and off share a wind distribution.
 
     Reads the ``active_power`` column role and the record labels; other roles feed diagnostics only.
-    The toggle cycle and its datum are the upgrade's, and the timebase and each subject's rating are the
+    The toggle cycle and its datum are the modification's, and the timebase and each subject's rating are the
     facts'.
 
     :param name: method name shown in the leaderboard
@@ -326,22 +329,27 @@ class ToggleEnergyRatioMethod:
                 raise ValueError(msg)
 
     def estimate(self, facts: WindFarmFacts, analyses: Sequence[AnalysisSpec]) -> list[AnalysisOutput]:
-        """Answer each analysis of a toggle upgrade in ``facts``, one output per analysis, in order.
+        """Answer each analysis of a toggled modification in ``facts``, one output per analysis, in order.
 
         Each subject is measured from the first record any subject compares to the end of the
         analysis's period: its on and off records against the analysis's candidate references,
         leaving out each timestamp where any of them has a record not valid for uplift. A subject's records that
         the analysis's labels leave out keep their toggle state and are filtered like a caller's
-        excluded row. The record labels are computed once per call. A group's campaign uplift and sigma
-        use inverse variance by default; an explicit ``net`` weights by the energy the subjects produced
-        with the upgrade on and gives no group sigma. No AEP uplift is reported; the first analysis asking
-        for one carries the one warning of it.
+        excluded row. The record labels are computed once per call. The group's campaign uplift weights the
+        subjects by the energy they produced with the modification on. No AEP uplift is reported; the
+        first analysis asking for one carries the one warning of it.
         """
         for analysis in analyses:
             facts.check(analysis)
-            upgrade = facts.upgrade(analysis.upgrade)
-            if upgrade.mode != "toggle":
-                msg = f"{self.name} measures toggle tests only; upgrade {upgrade.name!r} is permanent"
+            modification = facts.measured(analysis)
+            if ROTOR_DIAMETER_COL not in facts.turbines.columns:
+                msg = f"{self.name} plans each subject, which needs the turbine table's {ROTOR_DIAMETER_COL!r}"
+                raise MethodConfigurationError(msg)
+            if mode_of(facts, analysis) != TOGGLE:
+                msg = (
+                    f"{self.name} measures toggle tests only; analysis {analysis.name!r} of {modification.name!r} "
+                    "is not a toggle analysis"
+                )
                 raise MethodConfigurationError(msg)
         facts.columns.require_roles(("active_power",))
         labels = facts.record_labels()
@@ -430,10 +438,13 @@ class ToggleEnergyRatioMethod:
     ) -> AnalysisOutput:
         """Measure every subject and placebo turbine of one analysis over the records it compares, and combine them.
 
-        A placebo turbine's records settling after a change of its placebo toggle are left out of its
-        own measurement only.
+        Each subject is measured over its plan's span against its plan's power references; a subject
+        that cannot be planned is a row of NaN. A placebo turbine is measured from the first record any
+        subject compares to the end of the period, against the analysis's other references, and its
+        records settling after a change of its placebo toggle are left out of its own measurement only.
         """
-        upgrade = facts.upgrade(analysis.upgrade)
+        modification = facts.measured(analysis)
+        planned = facts.plan(analysis, record_labels=labels)
         sides = facts.comparison_sides(replace(analysis, include_labels=(), exclude_labels=()), record_labels=labels)
         stated_side = np.isin(sides.to_numpy(), [ON, OFF])
         turbine_col = facts.columns.turbine
@@ -449,19 +460,23 @@ class ToggleEnergyRatioMethod:
         span = (compared.min() if len(compared) else first_record, analysis.period[1])
         measured: dict[str, SubjectMeasurement | str] = {}
         for subject in [*facts.subjects_of(analysis), *analysis.placebo_timing]:
+            if subject in planned.unplanned:
+                measured[subject] = planned.unplanned[subject]
+                continue
+            plan = planned.plans.get(subject)
             mine = (labels[turbine_col] == subject).to_numpy()
             side = sides[mine]
-            toggle = upgrade
+            toggle = modification
             left_out_rows = withheld
             if subject in analysis.placebo_timing:
-                toggle = facts.placebo_upgrade(analysis, turbine=subject)
+                toggle = facts.placebo_change(analysis, turbine=subject)
                 left_out_rows = mine & ~kept
                 left_out_rows[mine] |= toggle.settling(pd.DatetimeIndex(labels.index[mine]), turbine=subject)
             records = subject_records(
                 facts,
-                analysis,
+                analysis if plan is None else replace(analysis, references=plan.power_references),
                 subject=subject,
-                span=span,
+                span=span if plan is None else (plan.start, plan.end),
                 timing=toggle.toggle_timing(subject),
                 record_labels=labels,
             )
@@ -490,8 +505,12 @@ class ToggleEnergyRatioMethod:
                 if isinstance(error, MethodConfigurationError):
                     raise
                 measured[subject] = str(error)
-        warnings = (*facts.warnings(), *unused_measurement_warnings(facts, analysis, name=self.name))
-        return group_output(
+        warnings = (
+            *facts.warnings(),
+            *(w for w in planned.warnings if w.severity != "high"),
+            *unused_measurement_warnings(facts, analysis, name=self.name),
+        )
+        output = group_output(
             analysis,
             facts=facts,
             measurements=measured,
@@ -501,6 +520,8 @@ class ToggleEnergyRatioMethod:
             warn_no_aep=warn_no_aep,
             supports_inverse_variance=True,
         )
+        output.plans = planned.plans
+        return output
 
     def _estimate_one(self, mi: SubjectRecords) -> SubjectMeasurement:
         """Estimate the test turbine's P50 uplift for one toggle campaign and write diagnostics."""

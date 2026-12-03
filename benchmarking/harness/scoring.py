@@ -31,8 +31,9 @@ from benchmarking.harness.campaign import campaign_windows, treated_activity_mas
 from benchmarking.harness.replicates import build_replicates
 from benchmarking.synthetic import HOT_COLUMNS
 from wind_up.analysis import AnalysisSpec
+from wind_up.change import Change
 from wind_up.conditions import ORIGINAL_ROW_CONDITIONS, condition_bins, record_labels
-from wind_up.facts import Upgrade, WindFarmFacts
+from wind_up.facts import WindFarmFacts
 from wind_up.subject import measurement_of
 
 if TYPE_CHECKING:
@@ -325,17 +326,19 @@ def instance_facts(
     present = set(records[columns.turbine].astype(str))
     table = turbines[turbines["name"].astype(str).isin(present)].reset_index(drop=True)
     index = pd.DatetimeIndex(records.index.unique()).sort_values()
-    upgrade = Upgrade(name="upgrade", turbines=[replicate.test_wtg], timing=replicate.upgrade_timing)
+    upgrade = Change(
+        name="upgrade", kind="modification", turbines=[replicate.test_wtg], timing=replicate.upgrade_timing
+    )
     facts = WindFarmFacts(
         records=records,
         columns=columns,
         timebase=pd.Timedelta(index.to_series().diff().median()) if len(index) > 1 else pd.Timedelta(minutes=10),
         turbines=table,
-        upgrades=[upgrade],
+        changes=[upgrade],
         north_offsets=[o for o in north_offsets if o[0] in present],
         reanalysis=reanalysis,
     )
-    return facts, AnalysisSpec(name=replicate.test_wtg, upgrade=upgrade.name, report="campaign")
+    return facts, AnalysisSpec(name=replicate.test_wtg, changes=upgrade.name, report="campaign")
 
 
 def truth_mask(replicate: Replicate, window: CampaignWindow) -> npt.NDArray[np.bool_]:

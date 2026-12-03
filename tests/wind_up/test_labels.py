@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from wind_up import labels
-from wind_up.labels import ALL_USES, NORTHING, UPLIFT, USES, Label, direction_sector, upgrade_state_column
+from wind_up.labels import ALL_USES, NORTHING, UPLIFT, USES, Label, change_state_column, direction_sector
 
 
 def test_a_label_withholds_nothing_by_default() -> None:
@@ -46,8 +46,8 @@ def test_a_label_needs_a_name_and_a_column(name: str, column: str) -> None:
 
 
 def test_each_upgrade_has_its_own_state_column() -> None:
-    assert upgrade_state_column("AeroUp") != upgrade_state_column("TuneUp")
-    assert "AeroUp" in upgrade_state_column("AeroUp")
+    assert change_state_column("AeroUp") != change_state_column("TuneUp")
+    assert "AeroUp" in change_state_column("AeroUp")
 
 
 def directions(values: list[float]) -> pd.Series:

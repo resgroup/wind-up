@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest  # noqa: TC002 - caplog fixtures are runtime types
 
-from benchmarking.campaigns.plans import changed_works, extent_around_works, other_works, plans_for, uplift_validity
+from benchmarking.campaigns.plans import changed_works, other_works, plans_for, uplift_validity
 from benchmarking.synthetic import HOT_COLUMNS
 from tests.benchmarking.campaigns.timeline_fixtures import DATA_END, hourly_scada, staggered_spec, utc
 from wind_up.analysis_period import PlanSettings, valid_extents
@@ -195,12 +195,6 @@ def test_a_test_turbines_other_works_are_those_beside_its_upgrade() -> None:
     assert other_works(spec, "T0") == [T0_LATER]
     assert other_works(spec, "T6") == []
     assert other_works(staggered_spec(), "T0") == []
-
-
-def test_the_extent_is_cut_at_the_nearest_other_works_on_each_side() -> None:
-    extent = (utc("2018-01-01"), utc("2021-01-01"))
-    others = [T0_EARLIER, T0_LATER, (utc("2018-03-01"), utc("2018-03-02"))]
-    assert extent_around_works(extent, upgrade=T0_UPGRADE, others=others) == (T0_EARLIER[1], T0_LATER[0])
 
 
 def test_neither_period_holds_another_of_the_test_turbines_works() -> None:

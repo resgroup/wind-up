@@ -16,14 +16,14 @@ PERIOD = (pd.Timestamp("2020-01-01", tz="UTC"), pd.Timestamp("2020-07-01", tz="U
 CHANGEOVER = pd.Timestamp("2020-04-01", tz="UTC")
 
 
-def campaign(*, upgrades: list | None = None, upgrade_timing: object = CHANGEOVER) -> SyntheticCampaign:
+def campaign(*, changes: list | None = None, upgrade_timing: object = CHANGEOVER) -> SyntheticCampaign:
     """A five-turbine campaign: T1/T2 upgraded, T3/T4 references, T5 excluded."""
     return SyntheticCampaign(
         upgraded_turbines=["T1", "T2"],
         upgrade_timing=upgrade_timing,
         candidate_references=["T3", "T4", "T5"],
         excluded_turbines=["T5"],
-        upgrades=[] if upgrades is None else upgrades,
+        changes=[] if changes is None else changes,
         layout=layout_from_coords({f"T{i}": (57.5 + i * 0.002, -3.25) for i in range(1, 6)}, rotor_diameter_m=82.0),
         north_offsets=[("T1", pd.Timestamp("2020-01-01", tz="UTC"), 1.5)],
         rated_power_kw=2300.0,
@@ -67,7 +67,7 @@ def test_layout_from_coords_needs_a_rotor_diameter() -> None:
 
 
 def test_spec_exposes_no_upgrade_physics() -> None:
-    spec = campaign(upgrades=[ConstantCpChange(delta=0.05)]).spec()
+    spec = campaign(changes=[ConstantCpChange(delta=0.05)]).spec()
     assert "upgrades" not in {f.name for f in dataclasses.fields(spec)}
     assert "0.05" not in repr(spec)
 
@@ -142,7 +142,7 @@ def test_generate_returns_an_unchanged_dataset_when_there_are_no_upgrades() -> N
 
 
 def test_generate_injects_the_declared_upgrade() -> None:
-    dataset = campaign(upgrades=[ConstantCpChange(delta=0.05)]).generate(scada())
+    dataset = campaign(changes=[ConstantCpChange(delta=0.05)]).generate(scada())
     assert not dataset.synthetic_df[HOT_COLUMNS.active_power].equals(dataset.original_df[HOT_COLUMNS.active_power])
 
 
@@ -179,7 +179,7 @@ def staggered(**overrides: object) -> SyntheticCampaign:
         "upgraded_turbines": ["T1", "T2"],
         "upgrade_timing": None,
         "candidate_references": ["T3", "T4"],
-        "upgrades": [],
+        "changes": [],
         "layout": layout_from_coords({f"T{i}": (57.5 + i * 0.002, -3.25) for i in range(1, 6)}, rotor_diameter_m=82.0),
         "north_offsets": None,
         "rated_power_kw": 2300.0,
@@ -303,7 +303,7 @@ class TestTheMasks:
 
 
 def test_generate_injects_each_turbine_from_its_works_end() -> None:
-    declared = staggered(upgrades=[ConstantCpChange(delta=0.05)], analysis_period=PERIOD)
+    declared = staggered(changes=[ConstantCpChange(delta=0.05)], analysis_period=PERIOD)
     dataset = declared.generate(scada())
     for wtg in ("T1", "T2"):
         start = declared.works[wtg][0][1]

@@ -241,7 +241,7 @@ def _ground_truth(campaign: SyntheticCampaign, dataset: SyntheticDataset) -> dic
         "upgraded_turbines": list(campaign.upgraded_turbines),
         "timing": timing,
         "analysis_period": {"start": str(start), "end": str(end)},
-        "upgrades": [_describe(u) for u in campaign.upgrades],
+        "changes": [_describe(u) for u in campaign.changes],
         "faults": [_describe(f) for f in campaign.faults],
         "true_farm_uplift": _true_farm_uplift(campaign, dataset),
         "seed": campaign.seed,

@@ -1,22 +1,22 @@
 # The facts API
 
 This page is the reference for the objects of wind-up's Python interface: `WindFarmFacts`,
-`Upgrade`, `Label`, `AnalysisSpec` and what a method returns. For a worked example on open data see
+`Change`, `Label`, `AnalysisSpec` and what a method returns. For a worked example on open data see
 [`examples/smarteole_example.ipynb`](../examples/smarteole_example.ipynb). For the other way to run
 wind-up, one YAML file from the command line, see [running a campaign](running-a-campaign.md).
 
 An analysis is described in three layers:
 
-1. **Facts** (`WindFarmFacts`) say what is true of the wind farm and what was done to it: the
-   records, what their columns mean, the turbines, the upgrades and the analyst's declarations.
+1. **Facts** (`WindFarmFacts`) say what is true of the wind farm and what happened to it: the
+   records, what their columns mean, the turbines, the changes and the analyst's declarations.
    Facts do not depend on the question asked or on the method.
-2. **An analysis** (`AnalysisSpec`) is one question asked of the facts: the uplift of one upgrade
-   on a group of turbines, from a choice of records.
+2. **An analysis** (`AnalysisSpec`) is one question asked of the facts: the uplift of one
+   modification on a group of turbines, from a choice of records.
 3. **A method** answers analyses: `method.estimate(facts, analyses)` returns one `AnalysisOutput`
    per analysis, in order. Every method takes the same facts and analyses, and has its own options.
 
 ```python
-from wind_up import AnalysisSpec, Label, Upgrade, WindFarmFacts, combine, combine_placebos, combine_subjects
+from wind_up import AnalysisSpec, Change, Label, WindFarmFacts, combine, combine_placebos, combine_subjects
 from wind_up import NonTurbineMeasurement, Reanalysis
 from wind_up.schema import ColumnSchema
 from wind_up.toggle import ToggleSchedule
@@ -24,14 +24,14 @@ from wind_up.operating_state import OperatingStateConfig, StateValidity
 from wind_up.methods import BinnedPowerCurveMethod, ToggleEnergyRatioMethod
 ```
 
-The declarations (`WindFarmFacts`, `Upgrade`, `Label`, `AnalysisSpec`) are frozen dataclasses that
+The declarations (`WindFarmFacts`, `Change`, `Label`, `AnalysisSpec`) are frozen dataclasses that
 check themselves when they are built, so a declaration that contradicts itself fails at once with a
-message naming the upgrade, analysis or label. To change one field of an existing declaration use
+message naming the change, analysis or label. To change one field of an existing declaration use
 `dataclasses.replace`. `ColumnSchema` is frozen too but is checked later: the facts require its
 turbine and active power roles, and each method the roles it reads. `AnalysisOutput` is an ordinary
 dataclass.
 
-Contents: [WindFarmFacts](#windfarmfacts) · [ColumnSchema](#columnschema) · [Upgrade](#upgrade) ·
+Contents: [WindFarmFacts](#windfarmfacts) · [ColumnSchema](#columnschema) · [Change](#change) ·
 [Label](#label) · [Record labels](#record-labels) ·
 [Leaving records out](#leaving-records-out) · [AnalysisSpec](#analysisspec) ·
 [Methods and their output](#methods-and-their-output) · [Combining](#combining) ·
@@ -44,17 +44,13 @@ Contents: [WindFarmFacts](#windfarmfacts) · [ColumnSchema](#columnschema) · [U
 | `records` | `DataFrame` on a time index | Long-format SCADA as measured: one row per turbine and timestamp, every year supplied, nothing dropped |
 | `columns` | `ColumnSchema` | Which column of `records` holds each signal ([below](#columnschema)) |
 | `timebase` | `Timedelta` | The records' period, for example 10 minutes |
-| `turbines` | `DataFrame` | One row per turbine: `name`, `latitude`, `longitude`, `rated_power_kw`; `rotor_diameter_m` and `hub_height_m` when a method needs them |
-| `upgrades` | sequence of `Upgrade` | At least one, each with its own name |
+| `turbines` | `DataFrame` | One row per turbine: `name`, `latitude`, `longitude`, `rated_power_kw`; `rotor_diameter_m` to plan an analysis (every method that plans needs it) and `hub_height_m` when a method needs it |
+| `changes` | sequence of `Change` | What happened to the turbines ([below](#change)): at least one modification, and any operating conditions and data issues; each change has its own name |
 | `operating_states` | `OperatingStateConfig` | The site's own operating states; wind-up's generic rules alone when omitted |
-| `exclusions` | `(turbine or None, start, end)` | The data is wrong over `[start, end)`: its records read as missing |
-| `operating_state_overrides` | `(turbine or None, start, end, state)` | The data is right and the operating state over `[start, end)` was `state` |
 | `labels` | sequence of `Label` | The analyst's own labels ([below](#label)) |
 | `north_offsets` | `(turbine, from, offset in degrees)` | The declared northing: the offset to add to the turbine's nacelle position from that time on |
 | `non_turbine_measurements` | sequence of `NonTurbineMeasurement` | Masts and LiDARs: `name`, `latitude`, `longitude`, `records` on a time index, and `columns` mapping a role to a column |
 | `reanalysis` | sequence of `Reanalysis` | Reanalysis nodes: `name`, `latitude`, `longitude`, `records` on a time index |
-
-In a tuple, a turbine of `None` means every turbine.
 
 **The records.** Only the turbine and active power columns are required. Building the facts sets a
 value outside its signal's plausible range to NaN and logs a warning per column; the ranges are
@@ -62,9 +58,9 @@ value outside its signal's plausible range to NaN and logs a warning per column;
 turbine table lacks.
 
 **Checks when the facts are built.** The records have a time index and every named column; the
-turbine table has its required columns, each name once and a positive rated power; every upgrade,
-exclusion, override and north offset names known turbines; a mast or LiDAR does not share a
-turbine's name; each label column is true or false on every record.
+turbine table has its required columns, each name once and a positive rated power; every change
+and north offset names known turbines; an operating condition's state is one the facts define; a
+mast or LiDAR does not share a turbine's name; each label column is true or false on every record.
 
 **Reanalysis.** `wind_up.era5.get_era5_hourly_df(lat=..., lon=..., start_date=..., end_date=...)`
 fetches hourly ERA5 from the Open-Meteo archive and caches it; pass the result as a `Reanalysis`
@@ -84,9 +80,13 @@ Useful members:
 | `record_labels()` | The labels of every record ([below](#record-labels)). Computed on each call; keep the frame if you need it twice |
 | `warnings()` | What the facts cannot support, as analysis warnings ([below](#warnings)) |
 | `turbine_names` | Every turbine's name, in the turbine table's order |
-| `upgrade(name)` | The upgrade of that name |
+| `change(name)`, `modification(name)` | The change of that name; `modification` raises unless it is a modification |
+| `modifications` | The modifications, in declaration order |
+| `timeline(turbine)` | Every change's entries on the turbine, by start: `(change, kind, start, end, state)` |
+| `measured(analysis)` | The modification an analysis measures |
+| `plan(analysis)` | Each subject's span and power references ([below](#planning-an-analysis)) |
 | `subjects_of(analysis)`, `references_of(analysis)` | The turbines an analysis measures and its candidate references, with the defaults resolved |
-| `check(analysis)` | Raises when the analysis names an upgrade, turbine, measurement or label the facts do not hold |
+| `check(analysis)` | Raises when the analysis names a change, turbine, measurement or label the facts do not hold |
 | `comparison_sides(analysis, record_labels=...)` | The side of the analysis's comparison each record is on: `on`, `off` or `neither` |
 | `rated_power_kw(turbine)`, `layout` | A turbine's rated power; the farm layout (needs `rotor_diameter_m`) |
 
@@ -109,53 +109,87 @@ role left `None` is a signal the records lack. Each method checks the roles it r
 | `ambient_temp` | degC | Ambient temperature |
 | `power_setpoint` | kW | The power setpoint at the end of each record |
 
-## Upgrade
+## Change
 
-What was done to a group of turbines, and when.
+What happened to some turbines over some time. A change is one of three kinds:
 
-| Field | Meaning |
-|---|---|
-| `name` | The upgrade's name; analyses refer to it |
-| `turbines` | The turbines that received it, each named once |
-| `timing` | When it was on; the forms are below |
-| `settling_time` | Toggle only. A record of the upgrade's turbines that starts within this long after a switch between on and off keeps its state, and is not valid for uplift or northing |
-| `installation_windows` | Per turbine, the windows `[start, end)` when the upgrade was being fitted. Their records are in neither state |
-| `upgrade_state_overrides` | `(turbine or None, start, end, state)`: the upgrade state over `[start, end)` where the timing does not describe it; `state` is `on`, `off` or `neither` |
-| `toggle_cycle`, `toggle_datum` | Toggle only: the controller's cycle and a boundary of its grid ([below](#the-toggle-cycle-and-its-datum)) |
-| `expected_uplift` or `wake_reach_d` | The uplift expected, as a fraction, from which the reach of the upgrade's wake change follows, or that reach in rotor diameters. At most one of the two |
+> A **modification** redefines what "normal" means for the turbine. An **operating condition** is
+> an abnormal operating state. A **data issue** means the data is wrong.
 
-### The forms of `timing`
-
-| `timing` | Mode | Meaning |
+| Kind | Examples | Effect on records |
 |---|---|---|
-| a `Timestamp` | prepost | Every turbine is off before the date and on from it |
-| a mapping of turbine to `Timestamp` | prepost | A date per turbine; every turbine of the upgrade needs one |
-| `None` | prepost | Every turbine has installation windows: it is off before its first, in neither state until the end of its last, and on from then |
-| a `ToggleSchedule` | toggle | A regular toggle shared by the turbines: `period` is one full cycle, half off then half on (`start_on=True` for on first), from `start` |
-| a `DataFrame` | toggle | A toggle frame shared by the turbines: boolean `toggle_on` and `toggle_off` columns on a time index, one row per timestamp |
-| a mapping of turbine to `DataFrame` | toggle | A toggle frame per turbine, for a toggle that runs on its own schedule on each turbine. Every turbine of the upgrade needs a frame |
+| `"modification"` | TuneUp, AeroUp, power performance upgrade, optimiser off, rating change, component replacement, a short controller test | Its state, `on`, `off` or `neither`, at each record; analyses measure it |
+| `"operating_condition"` | Curtailment, derating, icing, steering on a neighbour | The records take its `operating_state`, whose validity decides their uses |
+| `"data_issue"` | A sensor error, northing jumps, spiking yaw data | The records are withheld from the uses in `withholds` |
 
-`upgrade.mode` is `"prepost"` or `"toggle"`, and `upgrade.per_turbine` says whether a toggle has a
-frame per turbine. A mapping is all dates or all frames.
+There is no permanent or temporary modification: any can be rolled back or superseded, and a toggle
+trial that becomes a rollout is one modification with two phases. A short test is a modification
+when it is to be measured, otherwise an operating condition.
 
-A prepost date inside one of the turbine's installation windows widens the changeover to that
-window.
+| Field | Kinds | Meaning |
+|---|---|---|
+| `name` | all | Unique among the facts' changes; analyses, warnings and titles use it |
+| `kind` | all | `"modification"`, `"operating_condition"` or `"data_issue"` |
+| `turbines` | all | The turbines affected, each named once. `None` for every turbine, for an operating condition or a data issue only |
+| `timing` | all | When; the forms are below |
+| `installation_windows` | modification | Per turbine, the windows `[start, end)` of fitting. Their records are in neither state, and a date inside one widens the switch to the window. One turbine's windows do not overlap |
+| `operating_state` | operating condition | A state of the facts' `operating_states`, generic or the site's own |
+| `withholds` | data issue | `"all"`: the records read as missing. Or `"uplift"`, `"northing"` or both: the records are not valid for those uses |
+| `settling_time` | modification | Toggle only. A record that starts within this long after a switch between on and off keeps its state, and is not valid for uplift or northing |
+| `toggle_cycle`, `toggle_datum` | modification | Toggle only: the controller's cycle and a boundary of its grid ([below](#the-toggle-cycle-and-its-datum)) |
+| `expected_uplift` or `wake_reach_d` | modification | The uplift expected, as a fraction, from which the reach of the wake change follows, or that reach in rotor diameters. At most one of the two |
 
-### Upgrade states
+A field another kind does not take raises.
 
-`upgrade.states(index, turbine=...)` gives a turbine's state at each timestamp, by these rules in
-order:
+### The timing of a modification
 
-1. A turbine that did not receive the upgrade is off.
-2. A permanent upgrade is off before its date and on from it.
-3. A toggle is off before its signal starts and then follows the signal. A record of a toggle frame
-   that is neither `toggle_on` nor `toggle_off`, or that the frame lacks, is in neither state.
+Every form is shared by the turbines, or given per turbine as a mapping of turbine to that form;
+a mapping names every turbine of the modification.
+
+| `timing` | Meaning |
+|---|---|
+| a `Timestamp` | Off before the date, on from it |
+| `None` | Installation windows only: off before the first, in neither state until the end of the last, on from then |
+| a `ToggleSchedule` | A regular toggle: `period` is one full cycle, half off then half on (`start_on=True` for on first), from `start` |
+| a `DataFrame` | A toggle frame: boolean `toggle_on` and `toggle_off` columns on a time index, one row per timestamp |
+| phases: a sequence of `(from, state)` | `state` is `"on"`, `"off"`, `"neither"`, a `ToggleSchedule` or a toggle frame; the turbine is off before its first phase and each phase lasts until the next |
+
+Phases express every lifecycle:
+
+```python
+trial_then_rollout = [(trial_start, schedule), (rollout, "on")]
+rollback = [(installed, "on"), (removed, "off")]
+three_day_test = [(test_start, "on"), (test_start + pd.Timedelta(days=3), "off")]
+```
+
+Phases are in date order and never repeat the state before them, off before the first included.
+A schedule in a phase without a `start` starts with the phase.
+
+`change.mode` is `"toggle"` for a modification with a toggle phase and `"prepost"` otherwise.
+`change.per_turbine` says whether a toggle's timing was given per turbine.
+
+### The timing of an operating condition or a data issue
+
+One `(start, end)` window, a sequence of them, or a mapping of turbine to either, end exclusive.
+
+### Modification states
+
+`change.states(index, turbine=...)` gives a turbine's state at each timestamp:
+
+1. A turbine the modification leaves alone is off.
+2. Each phase gives its state from its start to the next phase's start; a date is a phase of `on`.
+3. A toggle phase is off before its signal starts and then follows the signal. A record of a
+   toggle frame that is neither `toggle_on` nor `toggle_off`, or that the frame lacks, is in
+   neither state.
 4. Installation windows are in neither state.
-5. The overrides are applied last.
+
+A switch from one of on and off to the other is a change of the turbine; a spell in neither state
+that returns the turbine to the state before it is not, and the turbine counts as changed only
+while it lasts.
 
 ### The toggle cycle and its datum
 
-Methods that work in blocks of whole cycles read `upgrade.cycle` and `upgrade.datum(...)`.
+Methods that work in blocks of whole cycles read `change.cycle` and `change.datum(...)`.
 
 - **`toggle_cycle`** is one on and off cycle of the controller, an equal time in each state. A
   declared cycle is used as given. For a schedule it must equal the schedule's period. When
@@ -166,7 +200,7 @@ Methods that work in blocks of whole cycles read `upgrade.cycle` and `upgrade.da
 
 A frame is checked against the cycle and datum, not rejected by them: when more than 1 % of a
 frame's switches between on and off fall away from the datum plus a whole number of half cycles,
-`upgrade.warnings()` gives a medium warning against the frame's turbine (`"all"` for a shared
+`change.warnings()` gives a medium warning against the frame's turbine (`"all"` for a shared
 frame). The answer is to declare `toggle_cycle` and `toggle_datum`.
 
 ## Label
@@ -205,12 +239,12 @@ timestamp then turbine. A record never supplied reads as missing.
 | `operating_state` | `missing`, `full downtime`, `partial downtime`, `normal operation`, or one of the site's own states |
 | `valid_northing`, `valid_uplift` | Whether the record is valid for each use |
 | `waking_state` | `waking`, `part waking`, `not waking` or `missing` |
-| `upgrade_state: <upgrade name>` | `on`, `off` or `neither`, one column per upgrade (`wind_up.labels.upgrade_state_column`) |
+| `change_state: <modification name>` | `on`, `off` or `neither`, one column per modification (`wind_up.labels.change_state_column`) |
 | each label's name | The label, true or false |
-| `not_valid_uplift_because`, `not_valid_northing_because` | Why a record is not valid for the use: its operating state and the labels that withhold it, joined by `; `. Empty where it is valid |
+| `not_valid_uplift_because`, `not_valid_northing_because` | Why a record is not valid for the use: its operating state and the labels and data issues that withhold it, joined by `; `. Empty where it is valid |
 
-A record is valid for a use when its operating state allows the use, no label on it withholds the
-use, and it is not settling after a toggle switch.
+A record is valid for a use when its operating state allows the use, no label or data issue on it
+withholds the use, and it is not settling after a toggle switch.
 
 **Operating states.** The generic rules label a record missing, full downtime (no availability),
 partial downtime (less than full availability) or normal operation. `OperatingStateConfig` adds a
@@ -220,19 +254,19 @@ maps each state to a `StateValidity(northing=..., waking=..., uplift=...)`.
 
 ## Leaving records out
 
-There are five ways, and they differ in what they say about the data.
+There are six ways, and they differ in what they say about the data.
 
 | Declaration | Says | Effect |
 |---|---|---|
-| `WindFarmFacts.exclusions` | The data is wrong | The records read as missing: not valid for any use, and their waking state is missing too |
-| `WindFarmFacts.operating_state_overrides` | The data is right and the turbine was in this state | The records take the state and its validity. A missing record stays missing |
+| A data issue withholding `"all"` | The data is wrong | The records read as missing: not valid for any use, and their waking state is missing too |
+| A data issue withholding some uses | The data is wrong for these uses | Not valid for those uses; the operating state and waking state are kept |
+| An operating condition | The data is right and the turbine was in this state | The records take the state and its validity. A missing record stays missing |
 | `Label.withholds` | These records are real but not fit for this use | Not valid for the use on every turbine holding the label, in every analysis; the waking state is kept |
 | `AnalysisSpec.include_labels`, `exclude_labels` | This question is about these records | Selects the subjects' records of that one analysis; references keep theirs |
 | `AnalysisSpec.period` | This question is about this time | No record outside `[start, end)` is compared; earlier records stay available as history |
 
-`Upgrade.installation_windows` and `Upgrade.upgrade_state_overrides` do not leave records out by
-themselves. They put records in neither upgrade state, so that they are on neither side of a
-comparison.
+A modification's installation windows and phases in neither state do not leave records out by
+themselves. They put records in neither state, so that they are on neither side of a comparison.
 
 ## AnalysisSpec
 
@@ -241,8 +275,8 @@ One question asked of the facts.
 | Field | Default | Meaning |
 |---|---|---|
 | `name` | | The analysis's name, for output folders and warnings |
-| `upgrade` | | The name of the upgrade measured |
-| `subjects` | every turbine that received the upgrade | The turbines measured, together |
+| `changes` | | The name of the modification measured, or several names, stored as a tuple. The planner measures several together; a method measures one |
+| `subjects` | every turbine the modification affects | The turbines measured, together |
 | `references` | every turbine unchanged over the period | The candidate references: turbines, and masts or LiDARs by name |
 | `period` | `(None, None)` | `(start, end)`, either side `None` for open |
 | `include_labels` | none | Only a subject's records holding all of these labels are compared |
@@ -250,11 +284,13 @@ One question asked of the facts.
 | `report` | both | The uplifts wanted: `"aep"`, `"campaign"` or both |
 | `combination` | `"inverse_variance"` | How a group of subjects' uplifts combine into the analysis's |
 | `placebo_timing` | none | Toggle only: a toggle that a reference turbine never applied, to measure it as a placebo |
+| `mode` | `None` | `"prepost"` or `"toggle"`; `None` is toggle when a measured modification toggles a subject within the period, prepost otherwise. A trial followed by a rollout is measured either way: the trial with `"toggle"`, the rollout with `"prepost"` |
+| `plan_settings` | `DEFAULT_PLAN_SETTINGS` | How each subject's span and power references are chosen (`wind_up.analysis_period.PlanSettings`). A campaign with less than three months before its changeover needs a lower `min_side` |
 
-**Subjects and references.** A subject must have received the analysis's upgrade, and no turbine
-is both subject and reference. A default reference is a turbine that holds one constant on or off
-state under every upgrade over the period, so a turbine upgraded before the period starts can
-serve. A method may screen the candidates further.
+**Subjects and references.** A subject must be a turbine the analysis's modification affects, and
+no turbine is both subject and reference. A default reference is a turbine that holds one constant
+on or off state under every modification over the period, so a turbine modified before the period
+starts can serve. A method may screen the candidates further.
 
 **The two uplifts.** The AEP uplift is the uplift in annual energy. The campaign uplift is the
 uplift over the records compared. A campaign much shorter than a year, or records selected by a
@@ -262,21 +298,51 @@ label, usually support only the campaign uplift; a method that cannot give a fig
 and a warning that says why.
 
 **Combination.** `"inverse_variance"` weights each subject's uplift by the inverse of its
-variance. It suits one upgrade on turbines that do not interact. `"net"` is the uplift of the
+variance. It suits one modification on turbines that do not interact. `"net"` is the uplift of the
 subjects' energy together. It suits turbines that interact, such as a wake-steering pair, where one
 turbine gives up energy for another to gain more.
 
-For a toggle energy ratio analysis with several subjects, `inverse_variance` reports a campaign
-uplift and sigma when every subject has a finite uplift and a finite, positive sigma. An explicit
-`net` reports the group's energy-weighted uplift, with a sigma range available from `combine_subjects`.
+For a toggle energy ratio analysis with only one measured subject, its campaign uplift and sigma
+are reported along with warnings for any subjects that could not be measured. With two or more
+measured subjects, `inverse_variance` requires a finite uplift and a finite, positive sigma from
+every subject. An explicit `net` reports the group's energy-weighted uplift, with a sigma range
+available from `combine_subjects`.
 
 **Placebo toggles.** `placebo_timing` maps a turbine to a `ToggleSchedule` or toggle frame it
-never applied. The turbine must be one of the analysis's turbine references and must not have
-received the upgrade. It is measured as a subject against that timing, with the analysis's other
+never applied. The turbine must be one of the analysis's turbine references and must not be
+affected by the modification. It is measured as a subject against that timing, with the analysis's other
 references as its references, and it stays a reference of the real subjects. Its row of
 `per_turbine` is marked `placebo` and is left out of the analysis's uplift, of `actual_energy`
 and of `combine_subjects`. A placebo that reads far from zero, against its sigma, questions the
 analysis; `combine_placebos` gives the placebo turbines' uplift together.
+
+### Planning an analysis
+
+`facts.plan(analysis)` gives each subject its span and power references from the change timelines,
+and returns a `Plans`: `plans` (subject to `AnalysisPlan`), `unplanned` (subject to the reason) and
+`warnings`.
+
+- **Prepost.** A subject's changeover runs from its last record with every measured modification
+  off to its first with all of them on, within `period`; a toggle phase counts as part of the
+  changeover. A subject with no such switch, or more than one, is unplanned with a high warning
+  that asks for a `period` holding one switch. The span is searched for around the changeover by
+  `plan_settings`: inside `period`, and between the nearest switches of the subject's other
+  modifications, so an earlier change bounds its start and a later change its end.
+- **Toggle.** A subject's span is its toggle phase within `period`. A switch of another
+  modification inside it cuts the span to the longest stretch between switches, with a medium
+  warning. Every eligible candidate is a power reference: there is no cut to `k` and no pool rule.
+  A toggle analysis measures one modification.
+- **Candidates and eligibility.** The candidates are the analysis's turbine references, or every
+  other turbine. A candidate is eligible when no modification switches it inside the span, so one
+  changed before the span can serve, when it is valid for uplift over `reference_share` of the
+  span, and when it is within `max_reference_distance_d`.
+- **What only removes records.** Operating conditions, data issues and the analyst's labels make
+  records not valid for uplift, which shortens a side without ending the span.
+
+`plan(analysis, spans={subject: (start, end)})` uses a span as given instead of searching for one;
+with `force_references=True` the candidates with a change overlapping the span, and valid for
+uplift over enough of it, are added to the best-ranked `k` as power references (the plan's
+`forced`).
 
 ## Methods and their output
 
@@ -285,7 +351,7 @@ A method is anything with a `name` and `estimate(facts, analyses) -> list[Analys
 `wind_up.MethodConfigurationError`. One subject that cannot be measured is left unmeasured, with a
 warning, and the others are answered.
 
-| Method | Import | Upgrades | Status |
+| Method | Import | Modifications | Status |
 |---|---|---|---|
 | Toggle energy ratio | `wind_up.methods.ToggleEnergyRatioMethod` | toggle | In the installed package |
 | Binned power curve (the wind-up 0.x method) | `wind_up.methods.BinnedPowerCurveMethod` | prepost and toggle | In the installed package |
@@ -296,6 +362,22 @@ curve read `include_labels`, `exclude_labels` and `placebo_timing`; the power mo
 analysis gives any of them. Nothing imported from `benchmarking` is part of the product: those
 imports change when the methods move.
 
+The toggle energy ratio and the binned power curve plan each analysis (`facts.plan`), so they need
+the turbine table's `rotor_diameter_m`, and a subject that cannot be planned is a row of NaN with the
+planner's reason as a high warning.
+
+- **Toggle energy ratio.** It measures toggle analyses only. Each subject is measured over its own
+  toggle phase against its plan's power references, so subjects whose toggles start, stop or are
+  interrupted on different dates are each measured over their own.
+- **Binned power curve.** Subjects that share a plan are compared together, with the plan's power
+  references, after one v0 preprocessing over every group's records. A prepost before period runs
+  from the plan's start to the changeover and the after period from the changeover's end to the
+  plan's end; the option `years_offset_for_pre_period` keeps wind-up 0.x's dates instead
+  ([migrating from 0.x](migrating-from-0.x.md)). Each subject's sigma is its own. In a prepost
+  analysis each reference v0 tests against the group's other references is a placebo row. One group
+  of several subjects gives v0's total uplift of the group; several groups give `combine_subjects`
+  by the analysis's `combination`.
+
 `AnalysisOutput`:
 
 | Field | Meaning |
@@ -303,13 +385,14 @@ imports change when the methods move.
 | `analysis` | The analysis answered |
 | `aep_uplift`, `aep_sigma` | The subjects' uplift in annual energy, together, as a fraction, and its 1-sigma |
 | `campaign_uplift`, `campaign_sigma` | The subjects' uplift over the records compared, and its 1-sigma |
-| `per_turbine` | One row per subject, then per placebo turbine: `turbine`, the four figures, `actual_energy`, `hours_on`, `hours_off`, `placebo`. A turbine that could not be measured is a row of NaN |
+| `per_turbine` | One row per subject, then per placebo turbine: `turbine`, the four figures, `actual_energy`, `hours_on`, `hours_off`, `placebo`, and `placebo_for`, the subjects whose plan a placebo row used. A turbine that could not be measured is a row of NaN |
 | `per_reference` | One row per subject and reference, from a method that works pairwise |
 | `by_condition` | Per-condition estimates: `condition`, `condition_bin`, `p50_uplift` and optionally `sigma_uplift` |
 | `labeled_rows` | Every subject's records with the method's selection |
 | `reference_uplifts`, `screen_passes`, `selection_accounting`, `uncertainty_diagnostics` | A method's own diagnostics; `None` from a method that has none |
 | `warnings` | The analysis warnings the estimate raised |
-| `actual_energy` | The energy the subjects produced with the upgrade on |
+| `plans` | Each subject's plan, from a method that plans; `None` otherwise |
+| `actual_energy` | The energy the subjects produced with the modification on |
 
 A figure is NaN when it was not asked for or the method cannot give it; `warnings` says which.
 
@@ -321,7 +404,7 @@ A figure is NaN when it was not asked for or the method cannot give it; `warning
 within their sigma. All three take
 `combination="net"` (the default) or `"inverse_variance"` and return a `CombinedUplift`.
 
-- `net` weights by energy: the total actual energy over the total energy without the upgrade,
+- `net` weights by energy: the total actual energy over the total energy without the modification,
   less one. Each output or subject needs an `actual_energy`.
 - `inverse_variance` weights each uplift by the inverse of its variance. Each needs a positive
   sigma.
@@ -352,7 +435,7 @@ long-format SCADA on a time index with `turbine`, `power_kw` and `ready_s` colum
 import numpy as np
 import pandas as pd
 
-from wind_up import AnalysisSpec, Upgrade, WindFarmFacts
+from wind_up import AnalysisSpec, Change, WindFarmFacts
 from wind_up.methods import ToggleEnergyRatioMethod
 from wind_up.schema import ColumnSchema
 from wind_up.toggle import ToggleSchedule
@@ -375,10 +458,12 @@ turbines = pd.DataFrame(
         "latitude": [55.0, 55.0, 55.0],
         "longitude": [-3.0, -2.995, -2.99],
         "rated_power_kw": 2000.0,
+        "rotor_diameter_m": 90.0,
     }
 )
-upgrade = Upgrade(
+controller = Change(
     name="controller",
+    kind="modification",
     turbines=["T1"],
     timing=ToggleSchedule(period=pd.Timedelta(hours=2), start=pd.Timestamp("2024-01-08", tz="UTC")),
     settling_time=timebase,
@@ -388,9 +473,9 @@ facts = WindFarmFacts(
     columns=ColumnSchema(turbine="turbine", active_power="power_kw", availability="ready_s"),
     timebase=timebase,
     turbines=turbines,
-    upgrades=[upgrade],
+    changes=[controller],
 )
-analysis = AnalysisSpec(name="controller on T1", upgrade="controller", report="campaign")
+analysis = AnalysisSpec(name="controller on T1", changes="controller", report="campaign")
 
 (output,) = ToggleEnergyRatioMethod().estimate(facts, [analysis])
 print(f"{output.campaign_uplift:+.2%} ± {output.campaign_sigma:.2%}")

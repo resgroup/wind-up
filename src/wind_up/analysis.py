@@ -1,6 +1,6 @@
 """What is asked of the facts, and what a method answers.
 
-An :class:`AnalysisSpec` names an upgrade, the turbines to measure it on and the records to use.
+An :class:`AnalysisSpec` names a modification, the turbines to measure it on and the records to use.
 A method returns one :class:`AnalysisOutput` per analysis. :func:`combine` gives the combined
 uplift of several outputs, :func:`combine_subjects` that of one output's subjects, either by energy
 or by inverse variance.
@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
+from wind_up.analysis_period import DEFAULT_PLAN_SETTINGS, AnalysisPlan, PlanSettings
 from wind_up.analysis_warnings import AnalysisWarning
 from wind_up.toggle import ToggleSchedule, validate_toggle_df
 
@@ -28,6 +29,9 @@ REPORTS = (AEP, CAMPAIGN)
 INVERSE_VARIANCE = "inverse_variance"
 NET = "net"
 COMBINATIONS = (INVERSE_VARIANCE, NET)
+PREPOST = "prepost"
+TOGGLE = "toggle"
+MODES = (PREPOST, TOGGLE)
 
 # The step of the method that combines measurements, for the warnings register.
 COMBINE_STEP = 16
@@ -42,36 +46,40 @@ PER_TURBINE_COLUMNS = (
     "hours_on",
     "hours_off",
     "placebo",
+    "placebo_for",
 )
 
 
 @dataclass(frozen=True)
 class AnalysisSpec:
-    """One question asked of the facts: the uplift of an upgrade on a group of turbines.
+    """One question asked of the facts: the uplift of a modification on a group of turbines.
 
     :param name: the analysis's name, for output folders and the warnings register
-    :param upgrade: the name of the upgrade measured
-    :param subjects: the turbines measured, together; every turbine that received the upgrade when None
+    :param changes: the name of the modification measured, or several names; stored as a tuple
+    :param subjects: the turbines measured, together; every turbine the modification affects when None
     :param references: the candidate references; every turbine unchanged over the period when None
-    :param period: ``(start, end)``, either side None for open. Left open, a method uses every record
-        it can. Given, no record outside ``[start, end)`` is compared; earlier records stay available
-        as history.
+    :param period: ``(start, end)``, either side None for open: the outer bound of every subject's
+        span. Left open, a method uses every record it can. Given, no record outside ``[start, end)``
+        is compared; earlier records stay available as history.
+    :param mode: ``"prepost"`` or ``"toggle"``; None infers toggle when a measured modification has a
+        toggle phase within the period on a subject, prepost otherwise
+    :param plan_settings: how each subject's span and power references are chosen
     :param include_labels: only a subject's records holding all of these labels are compared
     :param exclude_labels: no subject's record holding any of these labels is compared; references
         keep theirs. A label's ``withholds`` leaves its records out of every turbine's use instead.
     :param report: the uplifts wanted, from :data:`REPORTS`
     :param combination: how a group of subjects' uplifts combine into the analysis's, from
         :data:`COMBINATIONS`: ``inverse_variance`` weights each subject's uplift by the inverse of its
-        variance, for one upgrade on turbines that do not interact; ``net`` is the uplift of the
+        variance, for one modification on turbines that do not interact; ``net`` is the uplift of the
         subjects' energy together, for turbines that interact, such as a wake-steering pair
-    :param placebo_timing: toggle upgrades only: per turbine that did not receive the upgrade, a
+    :param placebo_timing: toggles only: per turbine the modification leaves alone, a
         toggle schedule or frame it never applied. Each is measured as a subject against that
         timing, the analysis's other references as its references, and stays a reference of the
         subjects; its row is marked ``placebo`` and left out of the analysis's uplift.
     """
 
     name: str
-    upgrade: str
+    changes: str | Sequence[str]
     subjects: Sequence[str] | None = None
     references: Sequence[str] | None = None
     period: tuple[pd.Timestamp | None, pd.Timestamp | None] = (None, None)
@@ -80,6 +88,8 @@ class AnalysisSpec:
     report: Sequence[str] = REPORTS
     combination: str = INVERSE_VARIANCE
     placebo_timing: Mapping[str, ToggleSchedule | pd.DataFrame] = field(default_factory=dict)
+    mode: str | None = None
+    plan_settings: PlanSettings = DEFAULT_PLAN_SETTINGS
 
     def __post_init__(self) -> None:
         """Freeze the collections and reject an analysis that contradicts itself."""
@@ -89,14 +99,27 @@ class AnalysisSpec:
         for name in ("include_labels", "exclude_labels"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
         object.__setattr__(self, "report", (self.report,) if isinstance(self.report, str) else tuple(self.report))
-        if not self.name.strip() or not self.upgrade.strip():
-            msg = f"an analysis needs a name and an upgrade, got name {self.name!r} and upgrade {self.upgrade!r}"
+        changes = (self.changes,) if isinstance(self.changes, str) else tuple(str(c) for c in self.changes)
+        object.__setattr__(self, "changes", changes)
+        if (
+            not self.name.strip()
+            or not changes
+            or not all(c.strip() for c in changes)
+            or len(set(changes)) != len(changes)
+        ):
+            msg = (
+                f"an analysis needs a name and the changes it measures, each named once; got name {self.name!r} and "
+                f"changes {list(changes)}"
+            )
             raise ValueError(msg)
         if self.subjects is not None and (not self.subjects or len(set(self.subjects)) != len(self.subjects)):
             msg = f"analysis {self.name!r} needs at least one subject, each named once; got {list(self.subjects)}"
             raise ValueError(msg)
         if not self.report or set(self.report) - set(REPORTS) or len(set(self.report)) != len(self.report):
             msg = f"analysis {self.name!r} reports {list(self.report)}; report is one or both of {list(REPORTS)}"
+            raise ValueError(msg)
+        if self.mode is not None and self.mode not in MODES:
+            msg = f"analysis {self.name!r} has mode {self.mode!r}; mode is one of {list(MODES)} or None"
             raise ValueError(msg)
         if self.combination not in COMBINATIONS:
             msg = f"analysis {self.name!r} combines by {self.combination!r}; combination is one of {list(COMBINATIONS)}"
@@ -127,8 +150,8 @@ class AnalysisSpec:
             raise ValueError(msg)
 
     def __hash__(self) -> int:
-        """Return a hash of the analysis's name and upgrade."""
-        return hash((self.name, self.upgrade))
+        """Return a hash of the analysis's name and changes."""
+        return hash((self.name, self.changes))
 
 
 @dataclass
@@ -143,7 +166,8 @@ class AnalysisOutput:
     :param campaign_uplift: the subjects' uplift over the records compared, as a fraction
     :param campaign_sigma: its 1-sigma
     :param per_turbine: one row per subject, then per placebo turbine, with :data:`PER_TURBINE_COLUMNS`;
-        a turbine that could not be measured is a row of NaN beside its ``placebo`` flag
+        ``placebo_for`` names the subjects whose plan a placebo row used. A turbine that could not be
+        measured is a row of NaN beside its ``placebo`` flag
     :param per_reference: one row per subject and reference, from a method that works pairwise
     :param by_condition: per-condition estimates: ``condition``, ``condition_bin``, ``p50_uplift``
         and optionally ``sigma_uplift``
@@ -156,6 +180,7 @@ class AnalysisOutput:
     :param uncertainty_diagnostics: how the uncertainty was reached, keyed by ``condition`` and
         ``condition_bin``
     :param warnings: the analysis warnings the estimate raised
+    :param plans: each subject's plan, from a method that plans
     """
 
     analysis: AnalysisSpec
@@ -172,10 +197,11 @@ class AnalysisOutput:
     selection_accounting: pd.DataFrame | None = None
     uncertainty_diagnostics: pd.DataFrame | None = None
     warnings: tuple[AnalysisWarning, ...] = ()
+    plans: Mapping[str, AnalysisPlan] | None = None
 
     @property
     def actual_energy(self) -> float:
-        """Return the energy the subjects produced with the upgrade on; NaN without a per-turbine table."""
+        """Return the energy the subjects produced with the modification on; NaN without a per-turbine table."""
         if self.per_turbine is None or "actual_energy" not in self.per_turbine.columns:
             return float("nan")
         return float(subjects_only(self.per_turbine)["actual_energy"].sum(min_count=1))
@@ -228,9 +254,9 @@ class CombinedUplift:
 def combine(outputs: Sequence[AnalysisOutput], *, combination: str = NET) -> CombinedUplift:
     """Return the combined uplift of ``outputs`` on each basis they all report.
 
-    ``net`` weights by energy: each output's energy without the upgrade is its actual energy over
+    ``net`` weights by energy: each output's energy without the modification is its actual energy over
     one plus its uplift, and the combined uplift is the total actual energy over the total without
-    the upgrade, less one; an output then needs a per-turbine table with ``actual_energy``.
+    the modification, less one; an output then needs a per-turbine table with ``actual_energy``.
     ``inverse_variance`` weights each uplift by the inverse of its variance; every output then
     needs a positive sigma.
 

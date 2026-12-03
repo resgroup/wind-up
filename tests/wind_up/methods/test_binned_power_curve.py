@@ -15,7 +15,9 @@ import pytest
 import wind_up
 from tests.wind_up import facts_fixtures as ff
 from wind_up.analysis import AnalysisSpec
-from wind_up.facts import NonTurbineMeasurement, Reanalysis, Upgrade
+from wind_up.analysis_period import PlanSettings
+from wind_up.change import Change
+from wind_up.facts import NonTurbineMeasurement, Reanalysis
 from wind_up.labels import Label
 from wind_up.method import MethodConfigurationError
 from wind_up.methods import binned_power_curve
@@ -23,6 +25,7 @@ from wind_up.methods.binned_power_curve import EXCLUDE_ROW_COL, BinnedPowerCurve
 from wind_up.operating_state import OperatingStateConfig, StateValidity
 from wind_up.toggle import ToggleSchedule
 from wind_up_v0.constants import TIMESTAMP_COL, DataColumns
+from wind_up_v0.interface import AssessmentInputs, PrePostSplitter
 from wind_up_v0.models import PrePost
 
 if TYPE_CHECKING:
@@ -31,7 +34,6 @@ if TYPE_CHECKING:
     from wind_up.facts import WindFarmFacts
 
 OPTIONS = {
-    "years_offset_for_pre_period": 1,
     "years_for_lt_distribution": 1,
     "years_for_detrend": 1,
     "ws_bin_width": 1.0,
@@ -46,10 +48,36 @@ def _method(tmp_path: Path, **kwargs: Any) -> BinnedPowerCurveMethod:  # noqa: A
     return BinnedPowerCurveMethod(out_dir=tmp_path, **kwargs)
 
 
+# Plan settings the fixture's six hours of records can satisfy.
+LOOSE = PlanSettings(
+    pre_cap=pd.Timedelta(days=1),
+    side_cap=pd.Timedelta(days=1),
+    min_side=ff.TIMEBASE,
+    pool_size=1,
+    pool_min_eligible=1,
+    min_references=1,
+)
+
+
+def _config(
+    method: BinnedPowerCurveMethod, facts: WindFarmFacts, analysis: AnalysisSpec, *, use_lt_distribution: bool
+) -> Any:  # noqa: ANN401
+    """Plan ``analysis`` and return v0's configuration of its one group of subjects."""
+    planned = facts.plan(analysis)
+    if planned.unplanned:
+        raise ValueError(next(iter(planned.unplanned.values())))
+    groups = binned_power_curve._groups(planned.plans, subjects=facts.subjects_of(analysis))  # noqa: SLF001
+    (plan, members), *_ = groups
+    return method._config(  # noqa: SLF001
+        facts, analysis, plan=plan, subjects=members, use_lt_distribution=use_lt_distribution, groups=len(groups)
+    )
+
+
 def _analysis(**fields: Any) -> AnalysisSpec:  # noqa: ANN401
     given = {
+        "plan_settings": LOOSE,
         "name": "an analysis",
-        "upgrade": "blades",
+        "changes": "blades",
         "subjects": ["T1"],
         "references": ["T2", "T3"],
         "report": "campaign",
@@ -58,9 +86,13 @@ def _analysis(**fields: Any) -> AnalysisSpec:  # noqa: ANN401
     return AnalysisSpec(**given)
 
 
-def _toggle_facts(**fields: Any) -> WindFarmFacts:  # noqa: ANN401
-    upgrade = Upgrade(name="control", turbines=("T1", "T2"), timing=ff.toggle_frame(), **fields)
-    return ff.facts(upgrades=[upgrade])
+def _toggle_facts(*, held_until: float | None = None, **fields: Any) -> WindFarmFacts:  # noqa: ANN401
+    """Facts of a toggle on T1 and T2, in neither state from the first record until ``held_until`` hours when given."""
+    timing: object = ff.toggle_frame()
+    if held_until is not None:
+        timing = [(ff.at(0), "neither"), (ff.at(held_until), timing)]
+    upgrade = Change(name="control", kind="modification", turbines=("T1", "T2"), timing=timing, **fields)
+    return ff.facts(changes=[upgrade])
 
 
 def _lidar(**columns: str) -> NonTurbineMeasurement:
@@ -92,12 +124,12 @@ class TestOptions:
     def test_a_required_turbine_type_field_missing_is_named(self, tmp_path: Path) -> None:
         method = _method(tmp_path, turbine_type={})
         with pytest.raises(MethodConfigurationError, match="normal_operation_pitch_range"):
-            method._config(ff.facts(), _analysis(), use_lt_distribution=False)  # noqa: SLF001
+            _config(method, ff.facts(), _analysis(), use_lt_distribution=False)
 
     def test_a_required_option_missing_is_named(self, tmp_path: Path) -> None:
-        method = _method(tmp_path, options={"years_offset_for_pre_period": 1})
+        method = _method(tmp_path, options={"years_for_lt_distribution": 1, "years_for_detrend": 1})
         with pytest.raises(MethodConfigurationError, match="ws_bin_width"):
-            method._config(ff.facts(), _analysis(), use_lt_distribution=False)  # noqa: SLF001
+            _config(method, ff.facts(), _analysis(), use_lt_distribution=False)
 
     def test_declared_north_offsets_and_v0s_own_optimiser_together_are_refused(self, tmp_path: Path) -> None:
         method = _method(tmp_path, options={**OPTIONS, "optimize_northing_corrections": True})
@@ -105,15 +137,19 @@ class TestOptions:
         with pytest.raises(MethodConfigurationError, match="one or the other"):
             method.estimate(facts, [_analysis()])
 
-    def test_a_permanent_upgrade_needs_a_pre_period(self, tmp_path: Path) -> None:
-        method = _method(tmp_path, options=TOGGLE_OPTIONS)
-        with pytest.raises(MethodConfigurationError, match="years_offset_for_pre_period"):
-            method._config(ff.facts(), _analysis(), use_lt_distribution=False)  # noqa: SLF001
+    def test_the_before_period_is_the_plans_by_default(self, tmp_path: Path) -> None:
+        cfg = _config(_method(tmp_path), ff.facts(), _analysis(period=(ff.at(1), ff.at(5))), use_lt_distribution=False)
+        assert cfg.prepost == PrePost(
+            pre_first_dt_utc_start=ff.at(1),
+            pre_last_dt_utc_start=ff.at(3) - ff.TIMEBASE,
+            post_first_dt_utc_start=ff.at(3),
+            post_last_dt_utc_start=ff.at(5) - ff.TIMEBASE,
+        )
 
 
 class TestConfigurationFromTheFacts:
     def test_subjects_and_references(self, tmp_path: Path) -> None:
-        cfg = _method(tmp_path)._config(ff.facts(), _analysis(), use_lt_distribution=False)  # noqa: SLF001
+        cfg = _config(_method(tmp_path), ff.facts(), _analysis(), use_lt_distribution=False)
         assert [t.name for t in cfg.test_wtgs] == ["T1"]
         assert [t.name for t in cfg.ref_wtgs] == ["T2", "T3"]
         assert cfg.non_wtg_ref_names == []
@@ -122,7 +158,7 @@ class TestConfigurationFromTheFacts:
         method = _method(
             tmp_path, turbine_type={**TURBINE_TYPE, "turbine_type": "Type X", "pitch_to_stall": True}, site_name="Farm"
         )
-        cfg = method._config(ff.facts(), _analysis(), use_lt_distribution=False)  # noqa: SLF001
+        cfg = _config(method, ff.facts(), _analysis(), use_lt_distribution=False)
         assert cfg.asset.name == "Farm"
         assert [t.name for t in cfg.asset.wtgs] == list(ff.NAMES)
         first = cfg.asset.wtgs[0]
@@ -133,7 +169,7 @@ class TestConfigurationFromTheFacts:
 
     def test_a_measurement_reference_is_a_non_turbine_reference(self, tmp_path: Path) -> None:
         facts = ff.facts(non_turbine_measurements=[_lidar(wind_speed="ws", wind_direction="wd")])
-        cfg = _method(tmp_path)._config(facts, _analysis(references=["T2", "LiDAR"]), use_lt_distribution=False)  # noqa: SLF001
+        cfg = _config(_method(tmp_path), facts, _analysis(references=["T2", "LiDAR"]), use_lt_distribution=False)
         assert [t.name for t in cfg.ref_wtgs] == ["T2"]
         assert cfg.non_wtg_ref_names == ["LiDAR"]
         (mast,) = cfg.asset.masts_and_lidars
@@ -142,36 +178,53 @@ class TestConfigurationFromTheFacts:
     def test_a_measurement_needs_its_wind_roles(self, tmp_path: Path) -> None:
         facts = ff.facts(non_turbine_measurements=[_lidar(wind_speed="ws")])
         with pytest.raises(MethodConfigurationError, match="wind_direction"):
-            _method(tmp_path)._config(facts, _analysis(), use_lt_distribution=False)  # noqa: SLF001
+            _config(_method(tmp_path), facts, _analysis(), use_lt_distribution=False)
 
     def test_dates_follow_the_changeover_and_the_period(self, tmp_path: Path) -> None:
         analysis = _analysis(period=(None, ff.at(5)))
-        cfg = _method(tmp_path)._config(ff.facts(), analysis, use_lt_distribution=False)  # noqa: SLF001
+        cfg = _config(_method(tmp_path), ff.facts(), analysis, use_lt_distribution=False)
         assert cfg.upgrade_first_dt_utc_start == ff.at(3)
         assert cfg.analysis_last_dt_utc_start == ff.at(5) - ff.TIMEBASE
         assert cfg.prepost is not None
-        assert cfg.prepost.pre_first_dt_utc_start == ff.at(3) - pd.DateOffset(years=1)
-        assert cfg.prepost.pre_last_dt_utc_start == ff.at(5) - ff.TIMEBASE - pd.DateOffset(years=1)
+        assert cfg.prepost.pre_first_dt_utc_start == ff.START
+        assert cfg.prepost.pre_last_dt_utc_start == ff.at(3) - ff.TIMEBASE
+        assert cfg.analysis_first_dt_utc_start == ff.START
         assert cfg.lt_last_dt_utc_start == cfg.prepost.pre_last_dt_utc_start
         assert cfg.detrend_first_dt_utc_start == cfg.lt_last_dt_utc_start - pd.DateOffset(years=1)
 
     def test_without_a_period_end_the_analysis_runs_to_the_last_record(self, tmp_path: Path) -> None:
-        cfg = _method(tmp_path)._config(ff.facts(), _analysis(), use_lt_distribution=False)  # noqa: SLF001
+        cfg = _config(_method(tmp_path), ff.facts(), _analysis(), use_lt_distribution=False)
         assert cfg.analysis_last_dt_utc_start == ff.at(35 / 6)
 
-    def test_the_pre_period_ends_a_period_before_the_upgrade_at_latest(self, tmp_path: Path) -> None:
-        analysis = _analysis(period=(None, ff.at(3) + pd.DateOffset(years=1, days=1)))
-        cfg = _method(tmp_path)._config(ff.facts(), analysis, use_lt_distribution=False)  # noqa: SLF001
+    @staticmethod
+    def _offset_config(tmp_path: Path, *, plan_start: pd.Timestamp, plan_end: pd.Timestamp) -> Any:  # noqa: ANN401
+        """v0's configuration with ``years_offset_for_pre_period`` of 1 over a plan widened to the given span."""
+        facts, analysis = ff.facts(), _analysis()
+        (plan,) = facts.plan(analysis).plans.values()
+        wide = dataclasses.replace(plan, start=plan_start, end=plan_end)
+        method = _method(tmp_path, options={**OPTIONS, "years_offset_for_pre_period": 1})
+        return method._config(facts, analysis, plan=wide, subjects=["T1"], use_lt_distribution=False)  # noqa: SLF001
+
+    def test_years_offset_mirrors_the_after_period_a_year_earlier_within_the_plan(self, tmp_path: Path) -> None:
+        cfg = self._offset_config(tmp_path, plan_start=ff.at(3) - pd.DateOffset(years=1), plan_end=ff.at(6))
+        assert cfg.years_offset_for_pre_period == 1
+        assert cfg.prepost.pre_first_dt_utc_start == ff.at(3) - pd.DateOffset(years=1)
+        assert cfg.prepost.pre_last_dt_utc_start == ff.at(6) - ff.TIMEBASE - pd.DateOffset(years=1)
+        assert cfg.prepost.post_first_dt_utc_start == ff.at(3)
+
+    def test_years_offset_ends_the_before_period_a_record_before_the_changeover_at_latest(self, tmp_path: Path) -> None:
+        cfg = self._offset_config(
+            tmp_path, plan_start=ff.at(3) - pd.DateOffset(years=1), plan_end=ff.at(3) + pd.DateOffset(years=1, days=1)
+        )
         assert cfg.prepost.pre_last_dt_utc_start == ff.at(3) - ff.TIMEBASE
 
-    def test_a_period_starting_after_the_pre_period_is_refused(self, tmp_path: Path) -> None:
-        analysis = _analysis(period=(ff.at(1), None))
-        with pytest.raises(MethodConfigurationError, match="option prepost"):
-            _method(tmp_path)._config(ff.facts(), analysis, use_lt_distribution=False)  # noqa: SLF001
+    def test_years_offset_reaching_before_the_plan_is_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(MethodConfigurationError, match="before its plan starts"):
+            self._offset_config(tmp_path, plan_start=ff.START, plan_end=ff.at(6))
 
     def test_given_dates_are_kept(self, tmp_path: Path) -> None:
         options = {**OPTIONS, "lt_first_dt_utc_start": ff.at(0), "lt_last_dt_utc_start": ff.at(1)}
-        cfg = _method(tmp_path, options=options)._config(ff.facts(), _analysis(), use_lt_distribution=False)  # noqa: SLF001
+        cfg = _config(_method(tmp_path, options=options), ff.facts(), _analysis(), use_lt_distribution=False)
         assert (cfg.lt_first_dt_utc_start, cfg.lt_last_dt_utc_start) == (ff.at(0), ff.at(1))
 
     def test_a_given_prepost_is_used(self, tmp_path: Path) -> None:
@@ -182,28 +235,44 @@ class TestConfigurationFromTheFacts:
             "post_last_dt_utc_start": ff.at(5),
         }
         method = _method(tmp_path, options={**OPTIONS, "prepost": prepost})
-        cfg = method._config(ff.facts(), _analysis(), use_lt_distribution=False)  # noqa: SLF001
+        cfg = _config(method, ff.facts(), _analysis(period=(ff.START, ff.at(5))), use_lt_distribution=False)
         assert cfg.prepost == PrePost.model_validate(prepost)
+        assert cfg.analysis_last_dt_utc_start == ff.at(5) - ff.TIMEBASE
+
+    def test_a_given_prepost_before_the_analysis_period_is_refused(self, tmp_path: Path) -> None:
+        prepost = {
+            "pre_first_dt_utc_start": ff.at(0),
+            "pre_last_dt_utc_start": ff.at(1),
+            "post_first_dt_utc_start": ff.at(3),
+            "post_last_dt_utc_start": ff.at(5),
+        }
+        method = _method(tmp_path, options={**OPTIONS, "prepost": prepost})
+        with pytest.raises(MethodConfigurationError, match="before the analysis period starts"):
+            _config(method, ff.facts(), _analysis(period=(ff.at(0.5), ff.at(5))), use_lt_distribution=False)
 
     def test_the_report_sets_the_long_term_distribution(self, tmp_path: Path) -> None:
         method = _method(tmp_path)
-        assert method._config(ff.facts(), _analysis(report="aep"), use_lt_distribution=True).use_lt_distribution  # noqa: SLF001
+        assert _config(method, ff.facts(), _analysis(report="aep"), use_lt_distribution=True).use_lt_distribution
 
     def test_both_reports_run_in_their_own_folders(self, tmp_path: Path) -> None:
         method = _method(tmp_path)
         analysis = _analysis(report=("aep", "campaign"))
-        aep = method._config(ff.facts(), analysis, use_lt_distribution=True)  # noqa: SLF001
-        campaign = method._config(ff.facts(), analysis, use_lt_distribution=False)  # noqa: SLF001
+        aep = _config(method, ff.facts(), analysis, use_lt_distribution=True)
+        campaign = _config(method, ff.facts(), analysis, use_lt_distribution=False)
         assert aep.out_dir != campaign.out_dir
 
     def test_exclusions_installation_windows_and_northing(self, tmp_path: Path) -> None:
         window = (ff.at(1), ff.at(2))
         facts = ff.facts(
-            upgrades=[ff.permanent(installation_windows={"T1": [window]})],
-            exclusions=[(None, ff.at(4), ff.at(5)), ("T2", ff.at(0), ff.at(1))],
+            changes=[
+                ff.permanent(installation_windows={"T1": [window]}),
+                ff.data_issue(timing=(ff.at(4), ff.at(5))),
+                ff.data_issue("bad T2", turbines=["T2"], timing=(ff.at(0), ff.at(1))),
+                ff.data_issue("bad yaw", turbines=["T2"], timing=(ff.at(1), ff.at(2)), withholds="northing"),
+            ],
             north_offsets=[("T1", ff.at(0), 3.0)],
         )
-        cfg = _method(tmp_path)._config(facts, _analysis(), use_lt_distribution=False)  # noqa: SLF001
+        cfg = _config(_method(tmp_path), facts, _analysis(), use_lt_distribution=False)
         assert [tuple(x) for x in cfg.exclusion_periods_utc] == [
             ("ALL", ff.at(4), ff.at(5)),
             ("T2", ff.at(0), ff.at(1)),
@@ -211,19 +280,13 @@ class TestConfigurationFromTheFacts:
         ]
         assert [tuple(x) for x in cfg.northing_corrections_utc] == [("T1", ff.at(0), 3.0)]
 
-    def test_subjects_changing_over_apart_are_refused(self, tmp_path: Path) -> None:
-        upgrade = Upgrade(name="blades", turbines=("T1", "T2"), timing={"T1": ff.at(2), "T2": ff.at(3)})
-        analysis = _analysis(subjects=["T1", "T2"], references=["T3"])
-        with pytest.raises(MethodConfigurationError, match="one changeover"):
-            _method(tmp_path)._config(ff.facts(upgrades=[upgrade]), analysis, use_lt_distribution=False)  # noqa: SLF001
-
 
 class TestToggleConfiguration:
     def test_the_toggle_starts_at_its_first_stated_record_before_settling(self, tmp_path: Path) -> None:
         facts = _toggle_facts(settling_time=pd.Timedelta(minutes=10))
-        analysis = _analysis(upgrade="control", references=["T3"])
+        analysis = _analysis(changes="control", references=["T3"])
         method = _method(tmp_path, options={**TOGGLE_OPTIONS, "toggle": {"pairing_filter_method": "none"}})
-        cfg = method._config(facts, analysis, use_lt_distribution=False)  # noqa: SLF001
+        cfg = _config(method, facts, analysis, use_lt_distribution=False)
         assert cfg.upgrade_first_dt_utc_start == ff.at(1)
         assert cfg.analysis_first_dt_utc_start == ff.at(1)
         assert cfg.lt_last_dt_utc_start == ff.at(1) - pd.Timedelta(days=7)
@@ -232,50 +295,61 @@ class TestToggleConfiguration:
         assert cfg.toggle.pairing_filter_method == "none"
 
     def test_the_toggle_is_named_for_the_upgrade(self, tmp_path: Path) -> None:
-        analysis = _analysis(upgrade="control", references=["T3"])
-        cfg = _method(tmp_path, options=TOGGLE_OPTIONS)._config(_toggle_facts(), analysis, use_lt_distribution=False)  # noqa: SLF001
+        analysis = _analysis(changes="control", references=["T3"])
+        cfg = _config(_method(tmp_path, options=TOGGLE_OPTIONS), _toggle_facts(), analysis, use_lt_distribution=False)
         assert cfg.toggle is not None
         assert cfg.toggle.name == "control"
 
     def test_without_years_a_campaign_toggle_takes_its_periods_from_the_analysis(self, tmp_path: Path) -> None:
         options = {"ws_bin_width": 1.0, "toggle": {"detrend_data_selection": "use_toggle_off_data"}}
-        analysis = _analysis(upgrade="control", references=["T3"])
-        cfg = _method(tmp_path, options=options)._config(_toggle_facts(), analysis, use_lt_distribution=False)  # noqa: SLF001
+        analysis = _analysis(changes="control", references=["T3"])
+        cfg = _config(_method(tmp_path, options=options), _toggle_facts(), analysis, use_lt_distribution=False)
         span = (cfg.analysis_first_dt_utc_start, cfg.analysis_last_dt_utc_start)
         assert (cfg.lt_first_dt_utc_start, cfg.lt_last_dt_utc_start) == span
         assert (cfg.detrend_first_dt_utc_start, cfg.detrend_last_dt_utc_start) == span
 
     def test_without_years_an_aep_or_a_toggle_detrended_on_all_records_needs_them(self, tmp_path: Path) -> None:
-        analysis = _analysis(upgrade="control", references=["T3"])
+        analysis = _analysis(changes="control", references=["T3"])
         off = {"ws_bin_width": 1.0, "toggle": {"detrend_data_selection": "use_toggle_off_data"}}
         with pytest.raises(MethodConfigurationError, match="years_for_lt_distribution"):
-            _method(tmp_path, options=off)._config(_toggle_facts(), analysis, use_lt_distribution=True)  # noqa: SLF001
+            _config(_method(tmp_path, options=off), _toggle_facts(), analysis, use_lt_distribution=True)
         with pytest.raises(MethodConfigurationError, match="years_for_detrend"):
-            _method(tmp_path, options={"ws_bin_width": 1.0})._config(  # noqa: SLF001
-                _toggle_facts(), analysis, use_lt_distribution=False
+            _config(
+                _method(tmp_path, options={"ws_bin_width": 1.0}), _toggle_facts(), analysis, use_lt_distribution=False
             )
 
     def test_detrending_on_off_records_runs_to_the_analysis_end(self, tmp_path: Path) -> None:
         options = {**TOGGLE_OPTIONS, "toggle": {"detrend_data_selection": "use_toggle_off_data"}}
-        analysis = _analysis(upgrade="control", references=["T3"])
-        cfg = _method(tmp_path, options=options)._config(_toggle_facts(), analysis, use_lt_distribution=False)  # noqa: SLF001
+        analysis = _analysis(changes="control", references=["T3"])
+        cfg = _config(_method(tmp_path, options=options), _toggle_facts(), analysis, use_lt_distribution=False)
         assert cfg.detrend_last_dt_utc_start == cfg.analysis_last_dt_utc_start
 
-    def test_an_override_moves_the_first_stated_record(self, tmp_path: Path) -> None:
-        facts = _toggle_facts(upgrade_state_overrides=[(None, ff.at(0), ff.at(2), "neither")])
-        analysis = _analysis(upgrade="control", references=["T3"])
-        cfg = _method(tmp_path, options=TOGGLE_OPTIONS)._config(facts, analysis, use_lt_distribution=False)  # noqa: SLF001
+    def test_a_phase_in_neither_state_moves_the_first_stated_record(self, tmp_path: Path) -> None:
+        facts = _toggle_facts(held_until=2)
+        analysis = _analysis(changes="control", references=["T3"])
+        cfg = _config(_method(tmp_path, options=TOGGLE_OPTIONS), facts, analysis, use_lt_distribution=False)
         assert cfg.upgrade_first_dt_utc_start == ff.at(2)
 
     def test_a_toggle_with_no_stated_record_in_the_period_raises(self, tmp_path: Path) -> None:
-        analysis = _analysis(upgrade="control", references=["T3"], period=(ff.at(10), None))
-        facts = _toggle_facts(upgrade_state_overrides=[(None, ff.at(0), ff.at(12), "neither")])
-        with pytest.raises(ValueError, match="no on or off record"):
-            _method(tmp_path, options=TOGGLE_OPTIONS)._config(facts, analysis, use_lt_distribution=False)  # noqa: SLF001
+        analysis = _analysis(changes="control", references=["T3"], period=(ff.at(10), None))
+        facts = _toggle_facts(held_until=12)
+        with pytest.raises(ValueError, match="does not toggle 'T1' in one phase"):
+            _config(_method(tmp_path, options=TOGGLE_OPTIONS), facts, analysis, use_lt_distribution=False)
+
+    def test_a_trial_then_rollout_is_compared_over_the_trial(self, tmp_path: Path) -> None:
+        schedule = ToggleSchedule(period=pd.Timedelta(hours=1))
+        trial = Change(
+            name="control", kind="modification", turbines=("T1",), timing=[(ff.at(1), schedule), (ff.at(4), "on")]
+        )
+        analysis = _analysis(changes="control", references=["T3"])
+        method, facts = _method(tmp_path, options=TOGGLE_OPTIONS), ff.facts(changes=[trial])
+        cfg = _config(method, facts, analysis, use_lt_distribution=False)
+        assert cfg.upgrade_first_dt_utc_start == ff.at(1)
+        assert cfg.analysis_last_dt_utc_start == ff.at(4) - ff.TIMEBASE
 
     def test_a_schedule_becomes_v0s_toggle_frame(self) -> None:
         schedule = ToggleSchedule(period=pd.Timedelta(minutes=20), start=ff.START)
-        upgrade = Upgrade(name="control", turbines=("T1",), timing=schedule)
+        upgrade = Change(name="control", kind="modification", turbines=("T1",), timing=schedule)
         index = pd.date_range(ff.START, periods=6, freq=ff.TIMEBASE)
         frame = binned_power_curve._toggle_frame(upgrade, index=index, turbines=ff.NAMES)  # noqa: SLF001
         assert frame is not None
@@ -284,10 +358,12 @@ class TestToggleConfiguration:
 
     def test_frames_per_turbine_become_v0s_frame_per_turbine(self, tmp_path: Path) -> None:
         late = ff.toggle_frame(first=12)
-        upgrade = Upgrade(name="control", turbines=("T1", "T2"), timing={"T1": ff.toggle_frame(), "T2": late})
-        facts = ff.facts(upgrades=[upgrade])
-        analysis = _analysis(upgrade="control", subjects=["T2"], references=["T3"])
-        cfg = _method(tmp_path, options=TOGGLE_OPTIONS)._config(facts, analysis, use_lt_distribution=False)  # noqa: SLF001
+        upgrade = Change(
+            kind="modification", name="control", turbines=("T1", "T2"), timing={"T1": ff.toggle_frame(), "T2": late}
+        )
+        facts = ff.facts(changes=[upgrade])
+        analysis = _analysis(changes="control", subjects=["T2"], references=["T3"])
+        cfg = _config(_method(tmp_path, options=TOGGLE_OPTIONS), facts, analysis, use_lt_distribution=False)
         assert cfg.toggle is not None
         assert cfg.toggle.toggle_file_per_turbine
         assert cfg.toggle.placebo_toggle_wtgs == ["T3"]
@@ -303,9 +379,8 @@ class TestToggleConfiguration:
 class TestExcludedRecords:
     @staticmethod
     def _excluded(facts: WindFarmFacts, analysis: AnalysisSpec, *, analysis_labels: bool = False) -> pd.Series:
-        upgrade = facts.upgrade(analysis.upgrade)
         mask = binned_power_curve._excluded_records(  # noqa: SLF001
-            facts, analysis, upgrade=upgrade, first=ff.at(3), analysis_labels=analysis_labels
+            facts, analysis, first=ff.at(3), analysis_labels=analysis_labels
         )
         return pd.Series(mask, index=pd.MultiIndex.from_arrays([facts.records.index, facts.records[ff.COLS.turbine]]))
 
@@ -325,8 +400,9 @@ class TestExcludedRecords:
         excluded = self._excluded(facts, _analysis())
         assert excluded.groupby(level=1).sum().to_dict() == dict.fromkeys(ff.NAMES, 6)
 
-    def test_an_operating_state_override_excludes_its_turbine(self) -> None:
-        facts = ff.facts(operating_state_overrides=[("T2", ff.at(1), ff.at(2), "partial downtime")])
+    def test_an_operating_condition_excludes_its_turbine(self) -> None:
+        condition = ff.condition(turbines=["T2"], timing=(ff.at(1), ff.at(2)), state="partial downtime")
+        facts = ff.facts(changes=[ff.permanent(), condition])
         excluded = self._excluded(facts, _analysis())
         assert excluded.groupby(level=1).sum().to_dict() == {"T1": 0, "T2": 6, "T3": 0, "T4": 0}
 
@@ -365,15 +441,21 @@ class TestExcludedRecords:
         for subject in ("T1", "T4"):
             assert exclusions[subject].equals(expected)
 
-    def test_a_neither_override_excludes_from_the_first_upgraded_record(self) -> None:
-        upgrade = ff.permanent(upgrade_state_overrides=[("T2", ff.at(2), ff.at(4), "neither")])
-        excluded = self._excluded(ff.facts(upgrades=[upgrade]), _analysis())
+    def test_a_data_issue_withholding_uplift_excludes_its_records(self) -> None:
+        issue = ff.data_issue(turbines=["T3"], timing=(ff.at(1), ff.at(2)), withholds="uplift")
+        excluded = self._excluded(ff.facts(changes=[ff.permanent(), issue]), _analysis())
+        assert excluded.groupby(level=1).sum().to_dict() == {"T1": 0, "T2": 0, "T3": 6, "T4": 0}
+
+    def test_a_spell_in_neither_state_excludes_from_the_first_upgraded_record(self) -> None:
+        paused = ff.modification("pause", turbines=["T2"], timing=[(ff.at(2), "neither"), (ff.at(4), "off")])
+        excluded = self._excluded(ff.facts(changes=[ff.permanent(), paused]), _analysis())
         assert excluded.groupby(level=1).sum().to_dict() == {"T1": 0, "T2": 6, "T3": 0, "T4": 0}
 
-    def test_an_override_to_on_or_off_cannot_reach_v0(self) -> None:
-        upgrade = ff.permanent(upgrade_state_overrides=[("T1", ff.at(4), ff.at(5), "off")])
-        with pytest.raises(MethodConfigurationError, match="reads one timing"):
-            self._excluded(ff.facts(upgrades=[upgrade]), _analysis())
+    def test_a_subject_switched_more_than_once_is_unplanned(self, tmp_path: Path) -> None:
+        rolled_back = ff.modification(timing=[(ff.at(3), "on"), (ff.at(4), "off")])
+        (out,) = _method(tmp_path).estimate(ff.facts(changes=[rolled_back]), [_analysis()])
+        assert out.per_turbine.drop(columns=["turbine", "placebo", "placebo_for"]).isna().all(axis=None)
+        assert any(w.severity == "high" and "switches 'T1' 2 times" in w.message for w in out.warnings)
 
 
 class TestV0Records:
@@ -384,6 +466,13 @@ class TestV0Records:
         assert (out[DataColumns.shutdown_duration] == 150.0).all()
         assert out.index.name == TIMESTAMP_COL
         assert records.index.name is None
+
+    def test_a_missing_availability_counter_gives_a_missing_shutdown_duration(self) -> None:
+        records = ff.records()
+        records.loc[records.index[0], ff.COLS.availability] = np.nan
+        out = v0_records(records, columns=ff.COLS, timebase=ff.TIMEBASE)
+        assert out[DataColumns.shutdown_duration].isna().sum() == (records[ff.COLS.availability].isna()).sum() > 0
+        assert (out[DataColumns.shutdown_duration].dropna() == 0.0).all()
 
     def test_the_nacelle_extremes_take_the_yaw_angle_names_v0_filters_on(self) -> None:
         columns = dataclasses.replace(ff.COLS, nacelle_position_min="nac_min", nacelle_position_max="nac_max")
@@ -423,23 +512,39 @@ def _pairs(subjects: list[str], references: list[str], *, uplift: float = 0.02) 
 class _Pipeline:
     """v0's pipeline replaced: records what it was given and returns fixed test-reference results."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, fails: bool = False, unmeasured: str = "") -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, *, fails: bool = False, unmeasured: str = "", refs_tested: bool = False
+    ) -> None:
+        self.refs_tested = refs_tested
         self.calls: list[dict] = []
+        self.runs: list[AssessmentInputs] = []
         self.fails = fails
         self.unmeasured = unmeasured
         monkeypatch.setattr(binned_power_curve.AssessmentInputs, "from_cfg", self.from_cfg)
         monkeypatch.setattr(binned_power_curve, "run_wind_up_analysis", self.run)
 
-    def from_cfg(self, **kwargs: Any) -> dict:  # noqa: ANN401
+    def from_cfg(self, **kwargs: Any) -> AssessmentInputs:  # noqa: ANN401
         self.calls.append(kwargs)
-        return kwargs
+        return AssessmentInputs(
+            wf_df=pd.DataFrame(),
+            pc_per_ttype={},
+            cfg=kwargs["cfg"],
+            plot_cfg=kwargs["plot_cfg"],
+            pre_post_splitter=PrePostSplitter(cfg=kwargs["cfg"], toggle_df=kwargs["toggle_df"]),
+            comparison_exclusions=kwargs["comparison_exclusions"],
+        )
 
-    def run(self, inputs: dict) -> pd.DataFrame:
+    def run(self, inputs: AssessmentInputs) -> pd.DataFrame:
+        self.runs.append(inputs)
         if self.fails:
             msg = "not enough data"
             raise ValueError(msg)
-        cfg = inputs["cfg"]
-        pairs = _pairs([t.name for t in cfg.test_wtgs], [t.name for t in cfg.ref_wtgs])
+        cfg = inputs.cfg
+        references = [t.name for t in cfg.ref_wtgs]
+        pairs = _pairs([t.name for t in cfg.test_wtgs], references)
+        if self.refs_tested:
+            tested = [_pairs([r], [o for o in references if o != r], uplift=0.001) for r in references]
+            pairs = pd.concat([pairs, *tested], ignore_index=True)
         if self.unmeasured == "nan":
             return pairs.assign(uplift_frc=np.nan, unc_one_sigma_frc=np.nan)
         if self.unmeasured == "missing":
@@ -495,7 +600,7 @@ class TestAnsweringAnalyses:
 
     def test_a_group_gets_v0s_total_uplift(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         _Pipeline(monkeypatch)
-        facts = ff.facts(upgrades=[ff.permanent(turbines=("T1", "T2"))])
+        facts = ff.facts(changes=[ff.permanent(turbines=("T1", "T2"))])
         analysis = _analysis(subjects=["T1", "T2"], references=["T3", "T4"], report="aep")
         (out,) = _method(tmp_path, auto_choose_refs=False).estimate(facts, [analysis])
         assert out.aep_uplift == pytest.approx(0.02)
@@ -506,7 +611,7 @@ class TestAnsweringAnalyses:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _Pipeline(monkeypatch)
-        facts = ff.facts(upgrades=[ff.permanent(turbines=("T1", "T2"))])
+        facts = ff.facts(changes=[ff.permanent(turbines=("T1", "T2"))])
         analysis = _analysis(subjects=["T1", "T2"], references=["T3", "T4"], report="aep", combination="net")
         (out,) = _method(tmp_path, auto_choose_refs=False).estimate(facts, [analysis])
         assert out.aep_uplift == pytest.approx(0.02)
@@ -615,7 +720,7 @@ class TestAnsweringAnalyses:
     def test_a_toggle_hands_v0_the_toggle_frame(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         pipeline = _Pipeline(monkeypatch)
         facts = _toggle_facts()
-        _method(tmp_path, options=TOGGLE_OPTIONS).estimate(facts, [_analysis(upgrade="control", references=["T3"])])
+        _method(tmp_path, options=TOGGLE_OPTIONS).estimate(facts, [_analysis(changes="control", references=["T3"])])
         pd.testing.assert_frame_equal(pipeline.calls[0]["toggle_df"], ff.toggle_frame())
 
     def test_the_turbine_table_needs_rotor_diameters(self, tmp_path: Path) -> None:
@@ -630,24 +735,43 @@ class TestAnsweringAnalyses:
 
 
 def test_a_configuration_error_in_a_run_fails_the_call(tmp_path: Path) -> None:
-    upgrade = Upgrade(name="blades", turbines=("T1", "T2"), timing={"T1": ff.at(2), "T2": ff.at(3)})
-    analysis = _analysis(subjects=["T1", "T2"], references=["T3"])
-    with pytest.raises(MethodConfigurationError, match="one changeover"):
-        _method(tmp_path).estimate(ff.facts(upgrades=[upgrade]), [analysis])
+    method = _method(tmp_path, options={**OPTIONS, "years_offset_for_pre_period": 1})
+    with pytest.raises(MethodConfigurationError, match="years_offset_for_pre_period"):
+        method.estimate(ff.facts(), [_analysis()])
+
+
+def test_staggered_subjects_are_preprocessed_once_and_compared_per_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipeline = _Pipeline(monkeypatch, refs_tested=True)
+    upgrade = Change(name="blades", kind="modification", turbines=("T1", "T2"), timing={"T1": ff.at(2), "T2": ff.at(3)})
+    analysis = _analysis(subjects=["T1", "T2"], references=["T3", "T4"])
+    (out,) = _method(tmp_path, auto_choose_refs=False).estimate(ff.facts(changes=[upgrade]), [analysis])
+    assert len(pipeline.calls) == 1
+    assert [t.name for t in pipeline.calls[0]["cfg"].test_wtgs] == ["T1", "T2"]
+    assert [[t.name for t in r.cfg.test_wtgs] for r in pipeline.runs] == [["T1"], ["T2"]]
+    assert [r.cfg.upgrade_first_dt_utc_start for r in pipeline.runs] == [ff.at(2), ff.at(3)]
+    assert set(out.per_reference["plan"]) == {binned_power_curve._plan_label(out.plans[t]) for t in ("T1", "T2")}  # noqa: SLF001
+    subjects = out.per_turbine[~out.per_turbine["placebo"]]
+    assert list(subjects["turbine"]) == ["T1", "T2"]
+    assert subjects["campaign_uplift"].notna().all()
+    placebos = out.per_turbine[out.per_turbine["placebo"]]
+    assert set(placebos["placebo_for"]) == {"T1", "T2"}
+    assert np.isfinite(out.campaign_uplift)
 
 
 class TestPlacebo:
     def test_a_placebo_reaches_v0_as_a_placebo_toggle_with_its_own_frame(self, tmp_path: Path) -> None:
         reversed_order = ff.toggle_frame().rename(columns={"toggle_on": "toggle_off", "toggle_off": "toggle_on"})
-        analysis = _analysis(upgrade="control", references=["T3", "T4"], placebo_timing={"T3": reversed_order})
+        analysis = _analysis(changes="control", references=["T3", "T4"], placebo_timing={"T3": reversed_order})
         facts = _toggle_facts()
-        cfg = _method(tmp_path, options=TOGGLE_OPTIONS)._config(facts, analysis, use_lt_distribution=False)  # noqa: SLF001
+        cfg = _config(_method(tmp_path, options=TOGGLE_OPTIONS), facts, analysis, use_lt_distribution=False)
         assert cfg.toggle is not None
         assert cfg.toggle.placebo_toggle_wtgs == ["T3", "T4"]
         assert cfg.toggle.toggle_file_per_turbine
         index = pd.date_range(ff.START, periods=36, freq=ff.TIMEBASE)
         frame = binned_power_curve._toggle_frame(  # noqa: SLF001
-            facts.upgrade("control"), index=index, turbines=ff.NAMES, placebo=analysis.placebo_timing
+            facts.change("control"), index=index, turbines=ff.NAMES, placebo=analysis.placebo_timing
         )
         assert frame is not None
         pd.testing.assert_frame_equal(frame.loc["T3"], reversed_order, check_names=False, check_like=True)
@@ -666,12 +790,18 @@ class TestPlacebo:
             }
         )
         tdf = pd.DataFrame(
-            {"test_wtg": ["T1", "T3"], "is_ref": [False, True], "p50_uplift": [0.03, 0.001], "sigma": [0.01, 0.02]}
+            {
+                "test_wtg": ["T1", "T3"],
+                "is_ref": [False, True],
+                "p50_uplift": [0.03, 0.001],
+                "sigma": [0.01, 0.02],
+                "sigma_test": [0.008, 0.02],
+            }
         )
-        monkeypatch.setattr(BinnedPowerCurveMethod, "_run", lambda *_a, **_k: (trdf, tdf))
+        monkeypatch.setattr(BinnedPowerCurveMethod, "_run", lambda *_a, **_k: [(trdf, tdf)])
         monkeypatch.setattr(binned_power_curve, "_actual_energy", lambda _pairs: 100.0)
         analysis = _analysis(
-            upgrade="control",
+            changes="control",
             subjects=["T1"],
             references=["T3", "T4"],
             report="campaign",
@@ -681,4 +811,61 @@ class TestPlacebo:
         rows = out.per_turbine.set_index("turbine")
         assert rows["placebo"].tolist() == [False, True]
         assert rows.loc["T3", "campaign_uplift"] == 0.001
+        assert rows.loc["T3", "placebo_for"] == "T1"
+        assert rows.loc["T1", "campaign_sigma"] == 0.008
         assert out.campaign_uplift == 0.03
+
+
+class TestReviewedToggleCases:
+    def test_a_declared_placebo_v0_could_not_test_stays_a_row_of_nan(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _Pipeline(monkeypatch, fails=True)
+        analysis = _analysis(
+            changes="control", references=["T3", "T4"], placebo_timing={"T3": ff.toggle_frame()}, report="campaign"
+        )
+        (out,) = _method(tmp_path, options=TOGGLE_OPTIONS).estimate(_toggle_facts(), [analysis])
+        placebos = out.per_turbine[out.per_turbine["placebo"]]
+        assert placebos["turbine"].tolist() == ["T3"]
+        assert placebos["campaign_uplift"].isna().all()
+        assert placebos["placebo_for"].tolist() == ["T1"]
+
+    def test_a_subject_without_a_toggle_leaves_the_others_measured(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _Pipeline(monkeypatch)
+        mixed = Change(
+            name="control", kind="modification", turbines=("T1", "T2"), timing={"T1": ff.toggle_frame(), "T2": ff.at(3)}
+        )
+        analysis = _analysis(changes="control", subjects=["T1", "T2"], references=["T3"], mode="toggle")
+        (out,) = _method(tmp_path, options=TOGGLE_OPTIONS).estimate(ff.facts(changes=[mixed]), [analysis])
+        rows = out.per_turbine.set_index("turbine")
+        assert np.isfinite(rows.loc["T1", "campaign_uplift"])
+        assert np.isnan(rows.loc["T2", "campaign_uplift"])
+
+    def test_each_group_borrows_its_own_subjects_toggle_for_its_references(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pipeline = _Pipeline(monkeypatch)
+        late = ff.toggle_frame(first=12)
+        control = Change(
+            name="control", kind="modification", turbines=("T1", "T2"), timing={"T1": ff.toggle_frame(), "T2": late}
+        )
+        analysis = _analysis(changes="control", subjects=["T1", "T2"], references=["T3"])
+        _method(tmp_path, options=TOGGLE_OPTIONS).estimate(ff.facts(changes=[control]), [analysis])
+        assert len(pipeline.runs) == 2
+        frames = {r.cfg.test_wtgs[0].name: r.pre_post_splitter.toggle_df for r in pipeline.runs}
+        pd.testing.assert_frame_equal(frames["T1"].loc["T3"], ff.toggle_frame(), check_names=False)
+        pd.testing.assert_frame_equal(frames["T2"].loc["T3"], late, check_names=False)
+
+    def test_zero_x_dates_leave_a_toggles_end_alone(self, tmp_path: Path) -> None:
+        schedule = ToggleSchedule(period=pd.Timedelta(hours=1))
+        trial = Change(
+            name="control", kind="modification", turbines=("T1",), timing=[(ff.at(1), schedule), (ff.at(4), "on")]
+        )
+        options = {**TOGGLE_OPTIONS, "years_offset_for_pre_period": 1}
+        analysis = _analysis(changes="control", references=["T3"], period=(None, ff.at(6)))
+        cfg = _config(
+            _method(tmp_path, options=options), ff.facts(changes=[trial]), analysis, use_lt_distribution=False
+        )
+        assert cfg.analysis_last_dt_utc_start == ff.at(4) - ff.TIMEBASE
