@@ -143,6 +143,48 @@ the changeover are indistinguishable. A step close to the changeover is the dang
 splits the campaign; it should be flagged, and a `confirmed_by_farm_median` column would separate a
 real recalibration from a fitting artefact. Overlaps R5's northing refinement.
 
+
+## AF8 — Measure staggered changeovers in one analysis
+
+**Raised by:** a human analyst running the binned power curve method from the facts API on a real
+prepost campaign (2026-12), checking it against a wind-up 0.5.1 analysis.
+**Status:** done, C8 (#219, #220).
+
+The method refused subjects with different changeover dates ("v0 runs one changeover"). The
+workaround was one shared date with overrides putting each later turbine in neither state until its
+own date. The binned method now compares each group of subjects that share a plan, after one
+preprocessing.
+
+## AF9 — Honour the analysis period, and keep a reference's own changes out of it
+
+**Raised by:** the same run as AF8.
+**Status:** done, C8 (#218, #219, #220).
+
+The before period had to be given as the method's `prepost` option, after which the analysis
+period's start was used for nothing and the records were not cut to it. Giving all the data, as the
+docs advised, would have put records from before the references' own earlier upgrade into the
+before period, with no error. Each subject's span and references now come from `facts.plan`, which
+reads every turbine's change timeline; the 0.x dates stay available as an option inside the plan.
+
+## AF10 — A reference group (placebo) figure for prepost analyses
+
+**Raised by:** the same run as AF8.
+**Status:** done, C8 (#220).
+
+`combine_placebos` needed placebo rows, which only toggle analyses produced, though v0 computes the
+references against each other anyway. The binned method now returns those as placebo rows with
+`placebo_for`.
+
+## AF11 — Per-turbine sigma, missing availability, valid hours
+
+**Raised by:** the same run as AF8.
+**Status:** done, C8 (#220), except the valid hours.
+
+Every per-turbine sigma was the group's sigma; a missing availability counter counted as fully
+available; valid hours were often one record short of 0.5.1's. Each subject's sigma is now its own
+and a missing counter gives a missing `ShutdownDuration`. The one-record shortfall is not yet
+traced.
+
 ---
 
 ## Also raised, not yet ranked

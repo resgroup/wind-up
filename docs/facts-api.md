@@ -334,8 +334,9 @@ and returns a `Plans`: `plans` (subject to `AnalysisPlan`), `unplanned` (subject
   records not valid for uplift, which shortens a side without ending the span.
 
 `plan(analysis, spans={subject: (start, end)})` uses a span as given instead of searching for one;
-with `force_references=True` every candidate valid for uplift over enough of it is a power
-reference even when a change of its overlaps the span.
+with `force_references=True` the candidates with a change overlapping the span, and valid for
+uplift over enough of it, are added to the best-ranked `k` as power references (the plan's
+`forced`).
 
 ## Methods and their output
 
