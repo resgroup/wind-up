@@ -6,14 +6,25 @@ turbines count as unchanged, cannot be settled separately: a reference upgraded 
 test turbine is unchanged over a short after period and changed over a long one. In a staggered
 rollout every test turbine faces this trade-off differently.
 
-`wind_up.analysis_period.plan_analysis` makes the choice for one test turbine, from declared facts
-only: every turbine's works windows, the records each turbine is valid for uplift over (the step 2 labels,
-with the campaign's exclusions and operating state overrides applied), the layout, and a few settings. It never reads
-power. It returns an `AnalysisPlan`: the span, the power
-references, the reserves, every other turbine's role with the reason, and whether the pool rule held.
-The campaign runner (`benchmarking/campaigns/plans.py`) calls it once per upgraded turbine for every
-campaign, with a declared span used as given once any part beyond the SCADA record is cut off
-(with a warning), and writes each plan in the report's Part B folders
+`facts.plan(analysis)` makes the choice for every subject of an analysis, from declared facts only:
+the change timelines (when each modification switches each turbine), the records each turbine is valid
+for uplift over (the step 2 labels, less operating conditions not valid for uplift, data issues withholding uplift
+and the analysis's labels), the layout, and the analysis's `plan_settings`. It never reads power. Each subject
+gets an `AnalysisPlan`: the span, the power references, the reserves, every other turbine's role with
+the reason, and whether the pool rule held ([the facts API](facts-api.md#planning-an-analysis) gives the
+call). `wind_up.analysis_period.plan_analysis` is the search for one subject that it runs.
+
+A turbine's **works windows** below are the times a modification switches it: a change from off to on
+or back, an installation window, a toggle phase, or a spell in neither state. The subject's own works
+window is its **changeover**: from its last record with every measured modification off to its first
+with all of them on, inside the analysis's `period`. A switch of another of the subject's modifications
+bounds its span: one before the changeover bounds the start, one after it bounds the end. Operating
+conditions, data issues and labels only remove records; they shorten a side without ending the span.
+
+The campaign runner (`benchmarking/campaigns/plans.py`) turns a YAML declaration's works dates,
+exclusions and operating state overrides into changes and calls `facts.plan` once per upgraded turbine,
+with a declared span used as given once any part beyond the SCADA record is cut off (with a warning),
+and writes each plan in the report's Part B folders
 (`07_periods/periods.csv` with an `analysis_timeline_<turbine>.png` per turbine, and
 `08_candidates/candidates.csv`). The span's two sides are the before and after periods of method
 step 7: the before period runs from the span's start to the start of the test turbine's works, the
@@ -40,9 +51,11 @@ Over a candidate span `[start, end)`, another turbine is an eligible power refer
 hold:
 
 1. **it is valid for uplift over enough of the span**: at least `reference_share` (50 %) of the span's
-   records (step 2 labels, after the campaign's exclusions and operating state overrides);
-2. **no works window of its own overlaps the span**: a turbine changed entirely before the span
-   starts or entirely after it ends is fine; one changed during it is not;
+   records (step 2 labels, less operating conditions not valid for uplift, data issues withholding
+   uplift and the analysis's labels);
+2. **no works window of its own overlaps the span**: no modification switches it inside the span. A
+   turbine changed entirely before the span starts or entirely after it ends is fine; one changed
+   during it is not;
 3. **it is within 20 rotor diameters** (`max_reference_distance_d`) of the test turbine.
 
 Distance stands in for how well two turbines' power correlates. Other upgraded turbines are eligible
@@ -113,7 +126,8 @@ candidates. Everything else gets a role and a reason, recorded in `candidates.cs
 ## When no span is viable
 
 If no start and end give both periods `min_side` with `min_references` eligible references, the
-turbine is **not analysed**. The runner reports it in `periods.csv` with the reason, leaves it out
+turbine is **not analysed**. `facts.plan` lists it under `unplanned` with the reason and a high
+warning; a method gives it a row of NaN. The runner reports it in `periods.csv` with the reason, leaves it out
 of the estimate and the farm headline, and continues with the other turbines. Only when no turbine
 can be planned does the campaign fail.
 
@@ -133,14 +147,21 @@ unchanged for each test turbine.
 
 ## A declared span
 
-Declaring `analysis_period`, for the campaign or per turbine, skips the search: the span is used as
-given, and the candidates are still ranked with the best-ranked `k` as power references.
-Declared `references` whose works overlap that span are **forced in** as power references, with a
-warning. A declared span with no power reference at all raises.
+A declared span skips the search: `facts.plan(analysis, spans={subject: (start, end)})`, or
+`analysis_period` in a YAML declaration, for the campaign or per turbine. The span is used as given, and
+the candidates are still ranked with the best-ranked `k` as power references. With
+`force_references=True` (the YAML runner sets it when the declaration names `references`) every
+candidate valid for uplift over enough of the span is a power reference even when its works overlap it;
+the plan lists those as `forced` and the runner warns of each. A declared span with no power reference
+leaves the subject unplanned.
 
-A toggle campaign always declares its span. Its works window is the start of toggling, of no
-length, so its before period is the data before toggling began and its after period the toggle
-period; the off and on records inside the latter are what the method compares.
+## Toggle analyses
+
+A toggle subject's span is its toggle phase inside `period`; nothing is searched. The plan's works
+window is the start of toggling, of no length, and the off and on records inside the span are what the
+method compares. A switch of another modification inside the toggle phase cuts the span to the
+longest stretch between switches, with a medium warning. Every eligible candidate is a power
+reference: there is no cut to `k` and no pool rule, and a turbine with placebo toggles is eligible.
 
 ## Settings
 

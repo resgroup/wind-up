@@ -478,6 +478,19 @@ is bit-identical.
 
 ## C8 — Per-turbine change histories (generalize the campaign declaration)
 
+**Status:** ✅ Done for the facts API (2026-12-03, PRs #218, #219, #220 and this docs PR). A `Change`
+of kind modification, operating condition or data issue replaces `Upgrade`, exclusions and operating
+state overrides; each turbine has a timeline (`facts.timeline`) with per-turbine dates, phases
+(trial then rollout, rollback, a short test) and installation windows. `facts.plan(analysis)` gives
+each subject its span and power references from the timelines: a reference changed before the span
+is eligible, one changed inside it is not, and operating conditions and data issues only remove
+records. The binned power curve and the toggle energy ratio methods run on the plans, with
+staggered subjects compared per plan. The neutral vocabulary is **change** (`change_state`,
+`ChangeEffect`, `AnalysisSpec.changes`); "uplift" keeps its name, being signed. The YAML campaign
+keys are unchanged and converted to changes. **Left for later:** the harness's "treated" and
+"window" sweep (not public API), the power model reading plans (C9's time-ranged form), and a table
+(CSV) loader for timelines.
+
 **Goal:** replace the campaign-wide "one upgrade, one date" declaration with a
 **per-turbine timeline of changes**, so wind-up handles the campaign shapes that are
 currently awkward to express, and can name what it is assessing.
