@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import difflib
 import json
 import logging
 from pathlib import Path
@@ -30,6 +31,9 @@ UtcTimestamp = Annotated[
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEBASE_S = 10 * 60
+
+# top-level config yaml keys that WindUpConfig.from_yaml reads although they are not WindUpConfig fields
+_YAML_ONLY_KEYS = frozenset({"pre_last_dt_utc_start"})
 
 
 class PlotConfig(BaseModel):
@@ -478,15 +482,33 @@ class WindUpConfig(BaseModel):
         return self
 
     @classmethod
+    def _check_for_unknown_yaml_keys(cls, cfg_dct: dict, file_path: Path) -> None:
+        """Raise a ValueError naming every top-level key that WindUpConfig does not use.
+
+        Pydantic ignores such keys, so a misspelled setting would otherwise silently keep its default.
+        """
+        known_keys = cls.model_fields.keys() | _YAML_ONLY_KEYS
+        unknown_keys = [x for x in cfg_dct if x not in known_keys]
+        if unknown_keys:
+            described_keys = []
+            for key in unknown_keys:
+                close_matches = difflib.get_close_matches(str(key), known_keys, n=1)
+                described_keys.append(f"{key!r} (did you mean {close_matches[0]!r}?)" if close_matches else repr(key))
+            msg = f"unknown WindUpConfig key(s) in {file_path}: {', '.join(described_keys)}"
+            raise ValueError(msg)
+
+    @classmethod
     def from_yaml(cls, file_path: Path) -> "WindUpConfig":  # noqa ANN102
         """Load WindUpConfig from a yaml file.
 
         :param file_path: Path to yaml file
         :return: WindUpConfig
+        :raises ValueError: if the yaml has a top-level key that WindUpConfig does not use, e.g. a misspelled setting
         """
         yaml.add_constructor("!include", construct_include, Loader)
         with Path.open(file_path) as f:
             cfg_dct = yaml.load(f, Loader)  # noqa S506
+        cls._check_for_unknown_yaml_keys(cfg_dct, file_path)
 
         cfg_dct["out_dir"] = OUTPUT_DIR / cfg_dct["assessment_name"]
 

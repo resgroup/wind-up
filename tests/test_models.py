@@ -3,13 +3,14 @@ import datetime as dt
 import json
 import logging
 import re
+import shutil
 from pathlib import Path
 
 import pandas as pd
 import pytest
 from pydantic import ValidationError
 
-from tests.conftest import TEST_CONFIG_DIR
+from tests.conftest import TEST_CONFIG_DIR, TEST_DATA_FLD
 from wind_up_v0.models import DEFAULT_TIMEBASE_S, PrePost, WindUpConfig
 
 
@@ -249,6 +250,60 @@ def test_windupconfig_with_extended_post_period_length() -> None:
     assert cfg.upgrade_first_dt_utc_start == pd.Timestamp("2021-09-30 00:00:00+0000", tz="UTC")
     assert cfg.prepost.post_first_dt_utc_start == pd.Timestamp("2021-09-30 00:00:00+0000", tz="UTC")
     assert cfg.prepost.post_last_dt_utc_start == pd.Timestamp(analysis_end, tz="UTC")
+
+
+@pytest.mark.parametrize(
+    "yaml_path",
+    [
+        TEST_CONFIG_DIR / "test_BRT_T16_pitch.yaml",
+        TEST_CONFIG_DIR / "test_Homer.yaml",
+        TEST_CONFIG_DIR / "test_LSA_T13.yaml",
+        TEST_CONFIG_DIR / "test_Marge.yaml",
+        TEST_DATA_FLD / "hot" / "HoT_AeroUp_T13.yaml",
+    ],
+    ids=lambda x: x.name,
+)
+def test_from_yaml_accepts_test_configs(yaml_path: Path) -> None:
+    """The config yamls in the repo, some of which `!include` other files, only have top-level keys that are used."""
+    assert isinstance(WindUpConfig.from_yaml(yaml_path), WindUpConfig)
+
+
+def _copy_test_lsa_t13_yaml(tmp_path: Path) -> Path:
+    """Copy the test config folder, so that the `!include` paths still resolve, and return its LSA T13 yaml."""
+    shutil.copytree(TEST_CONFIG_DIR, tmp_path / "config")
+    return tmp_path / "config" / "test_LSA_T13.yaml"
+
+
+@pytest.mark.parametrize(
+    ("extra_yaml", "expected_msg"),
+    [
+        # a misspelled key used to be ignored, silently leaving the setting at its default
+        pytest.param(
+            "use_lt_distributon: false",
+            "'use_lt_distributon' (did you mean 'use_lt_distribution'?)",
+            id="misspelled_key",
+        ),
+        # every unknown key is listed, with a suggestion where there is a close match
+        pytest.param(
+            "foo: 1\nws_bin_widht: 2",
+            "'foo', 'ws_bin_widht' (did you mean 'ws_bin_width'?)",
+            id="several_unknown_keys",
+        ),
+    ],
+)
+def test_from_yaml_rejects_unknown_keys(tmp_path: Path, extra_yaml: str, expected_msg: str) -> None:
+    yaml_path = _copy_test_lsa_t13_yaml(tmp_path)
+    yaml_path.write_text(f"{yaml_path.read_text()}\n{extra_yaml}\n")
+    with pytest.raises(ValueError, match=re.escape(expected_msg)):
+        WindUpConfig.from_yaml(yaml_path)
+
+
+def test_from_yaml_names_misspelled_required_key(tmp_path: Path) -> None:
+    """A misspelled required key is named, rather than failing with a KeyError for the correct key."""
+    yaml_path = _copy_test_lsa_t13_yaml(tmp_path)
+    yaml_path.write_text(yaml_path.read_text().replace("years_for_detrend:", "years_for_detrnd:"))
+    with pytest.raises(ValueError, match=re.escape("'years_for_detrnd' (did you mean 'years_for_detrend'?)")):
+        WindUpConfig.from_yaml(yaml_path)
 
 
 def test_borrow_toggle_from_wtg_defaults_to_none(test_marge_config: WindUpConfig) -> None:
