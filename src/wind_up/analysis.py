@@ -46,6 +46,7 @@ PER_TURBINE_COLUMNS = (
     "hours_on",
     "hours_off",
     "placebo",
+    "placebo_for",
 )
 
 
@@ -165,7 +166,8 @@ class AnalysisOutput:
     :param campaign_uplift: the subjects' uplift over the records compared, as a fraction
     :param campaign_sigma: its 1-sigma
     :param per_turbine: one row per subject, then per placebo turbine, with :data:`PER_TURBINE_COLUMNS`;
-        a turbine that could not be measured is a row of NaN beside its ``placebo`` flag
+        ``placebo_for`` names the subjects whose plan a placebo row used. A turbine that could not be
+        measured is a row of NaN beside its ``placebo`` flag
     :param per_reference: one row per subject and reference, from a method that works pairwise
     :param by_condition: per-condition estimates: ``condition``, ``condition_bin``, ``p50_uplift``
         and optionally ``sigma_uplift``

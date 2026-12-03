@@ -360,19 +360,22 @@ def group_output(
     rows: list[dict[str, object]] = []
     weights: list[TurbineUplift] = []
     measured: dict[str, SubjectMeasurement] = {}
+    placebo_for = ", ".join(t for t in measurements if t not in placebo)
     for subject, measurement in measurements.items():
         is_placebo = subject in placebo
+        tested_for = placebo_for if is_placebo else None
         if isinstance(measurement, str):
             severity: Severity = "medium" if is_placebo else "high"
             message = f"{PLACEBO_NOT_MEASURED if is_placebo else NOT_MEASURED}{measurement}"
             found.append(AnalysisWarning(severity=severity, step=MEASURE_STEP, turbine=subject, message=message))
-            empty = {c: np.nan for c in PER_TURBINE_COLUMNS if c not in ("turbine", "placebo")}
-            rows.append({"turbine": subject, **empty, "placebo": is_placebo})
+            empty = {c: np.nan for c in PER_TURBINE_COLUMNS if c not in ("turbine", "placebo", "placebo_for")}
+            rows.append({"turbine": subject, **empty, "placebo": is_placebo, "placebo_for": tested_for})
             continue
         row = measured_row(
             subject, measurement=measurement, power_col=facts.columns.active_power, timebase=facts.timebase
         )
         row["placebo"] = is_placebo
+        row["placebo_for"] = tested_for
         rows.append(row)
         if is_placebo:
             continue

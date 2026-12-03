@@ -44,7 +44,7 @@ Contents: [WindFarmFacts](#windfarmfacts) · [ColumnSchema](#columnschema) · [C
 | `records` | `DataFrame` on a time index | Long-format SCADA as measured: one row per turbine and timestamp, every year supplied, nothing dropped |
 | `columns` | `ColumnSchema` | Which column of `records` holds each signal ([below](#columnschema)) |
 | `timebase` | `Timedelta` | The records' period, for example 10 minutes |
-| `turbines` | `DataFrame` | One row per turbine: `name`, `latitude`, `longitude`, `rated_power_kw`; `rotor_diameter_m` and `hub_height_m` when a method needs them |
+| `turbines` | `DataFrame` | One row per turbine: `name`, `latitude`, `longitude`, `rated_power_kw`; `rotor_diameter_m` to plan an analysis (every method that plans needs it) and `hub_height_m` when a method needs it |
 | `changes` | sequence of `Change` | What happened to the turbines ([below](#change)): at least one modification, and any operating conditions and data issues; each change has its own name |
 | `operating_states` | `OperatingStateConfig` | The site's own operating states; wind-up's generic rules alone when omitted |
 | `labels` | sequence of `Label` | The analyst's own labels ([below](#label)) |
@@ -355,6 +355,22 @@ curve read `include_labels`, `exclude_labels` and `placebo_timing`; the power mo
 analysis gives any of them. Nothing imported from `benchmarking` is part of the product: those
 imports change when the methods move.
 
+The toggle energy ratio and the binned power curve plan each analysis (`facts.plan`), so they need
+the turbine table's `rotor_diameter_m`, and a subject that cannot be planned is a row of NaN with the
+planner's reason as a high warning.
+
+- **Toggle energy ratio.** It measures toggle analyses only. Each subject is measured over its own
+  toggle phase against its plan's power references, so subjects whose toggles start, stop or are
+  interrupted on different dates are each measured over their own.
+- **Binned power curve.** Subjects that share a plan are compared together, with the plan's power
+  references, after one v0 preprocessing over every group's records. A prepost before period runs
+  from the plan's start to the changeover and the after period from the changeover's end to the
+  plan's end; the option `years_offset_for_pre_period` keeps wind-up 0.x's dates instead
+  ([migrating from 0.x](migrating-from-0.x.md)). Each subject's sigma is its own. In a prepost
+  analysis each reference v0 tests against the group's other references is a placebo row. One group
+  of several subjects gives v0's total uplift of the group; several groups give `combine_subjects`
+  by the analysis's `combination`.
+
 `AnalysisOutput`:
 
 | Field | Meaning |
@@ -362,7 +378,7 @@ imports change when the methods move.
 | `analysis` | The analysis answered |
 | `aep_uplift`, `aep_sigma` | The subjects' uplift in annual energy, together, as a fraction, and its 1-sigma |
 | `campaign_uplift`, `campaign_sigma` | The subjects' uplift over the records compared, and its 1-sigma |
-| `per_turbine` | One row per subject, then per placebo turbine: `turbine`, the four figures, `actual_energy`, `hours_on`, `hours_off`, `placebo`. A turbine that could not be measured is a row of NaN |
+| `per_turbine` | One row per subject, then per placebo turbine: `turbine`, the four figures, `actual_energy`, `hours_on`, `hours_off`, `placebo`, and `placebo_for`, the subjects whose plan a placebo row used. A turbine that could not be measured is a row of NaN |
 | `per_reference` | One row per subject and reference, from a method that works pairwise |
 | `by_condition` | Per-condition estimates: `condition`, `condition_bin`, `p50_uplift` and optionally `sigma_uplift` |
 | `labeled_rows` | Every subject's records with the method's selection |
@@ -435,6 +451,7 @@ turbines = pd.DataFrame(
         "latitude": [55.0, 55.0, 55.0],
         "longitude": [-3.0, -2.995, -2.99],
         "rated_power_kw": 2000.0,
+        "rotor_diameter_m": 90.0,
     }
 )
 controller = Change(

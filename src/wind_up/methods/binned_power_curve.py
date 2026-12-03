@@ -1,14 +1,16 @@
 """v0's binned power curve method behind the v1 interface.
 
-``BinnedPowerCurveMethod`` answers each analysis with one v0 run (``run_wind_up_analysis``) over the
-analysis's subjects against its references, then combines each subject's test-reference results
-with v0's ``combine_results``. The run is configured from three places:
+``BinnedPowerCurveMethod`` plans each analysis (:meth:`~wind_up.facts.WindFarmFacts.plan`), preprocesses
+the records once with v0, then compares each group of subjects that share a plan against the plan's
+power references (``run_wind_up_analysis``) and combines each subject's test-reference results with
+v0's ``combine_results``. Each comparison is configured from three places:
 
 * the facts: the turbines and their positions, the non-turbine measurements, the reanalysis
   nodes, the north offsets, the exclusions and installation windows, the modification's timing and
   settling time, and the timebase;
-* the analysis: its subjects and references, its period and which uplift it reports (an AEP
-  uplift turns on v0's long-term distribution, a campaign uplift turns it off; both is two runs);
+* the analysis and its plans: the subjects, each group's span, changeover and power references,
+  and which uplift it reports (an AEP uplift turns on v0's long-term distribution, a campaign uplift
+  turns it off; both is two runs);
 * the method's own ``options``, any field of v0's ``WindUpConfig`` the facts and the analysis do
   not set, and ``turbine_type``, the fields of v0's ``TurbineType`` beyond rotor diameter and
   rated power.
@@ -22,6 +24,7 @@ in the long-term distribution, and leaves it out of the subject's test-reference
 
 from __future__ import annotations
 
+import dataclasses
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,28 +38,32 @@ from wind_up.analysis import (
     CAMPAIGN,
     NET,
     PER_TURBINE_COLUMNS,
+    TOGGLE,
     AnalysisOutput,
     combine_subjects,
     subjects_only,
 )
 from wind_up.analysis_warnings import AnalysisWarning
 from wind_up.change import DATA_ISSUE, OPERATING_CONDITION
-from wind_up.labels import OFF, ON, UPLIFT
+from wind_up.labels import NORTHING, OFF, ON, UPLIFT
 from wind_up.layout import LATITUDE_COL, LONGITUDE_COL, NAME_COL, ROTOR_DIAMETER_COL
 from wind_up.method import MethodConfigurationError
+from wind_up.planning import mode_of
 from wind_up.subject import NOT_MEASURED, PLACEBO_NOT_MEASURED
-from wind_up.toggle import ToggleSchedule, build_toggle_df, is_toggle
+from wind_up.toggle import ToggleSchedule, build_toggle_df
 from wind_up_v0.combine_results import _calculate_total_uplift_of_turbine_group, combine_results
 from wind_up_v0.constants import TIMESTAMP_COL, DataColumns
-from wind_up_v0.interface import AssessmentInputs
+from wind_up_v0.interface import AssessmentInputs, PrePostSplitter
 from wind_up_v0.main_analysis import run_wind_up_analysis
 from wind_up_v0.models import Asset, MastOrLidar, PlotConfig, PrePost, Turbine, TurbineType, WindUpConfig
 from wind_up_v0.reanalysis_data import MastOrLiDARDataset, ReanalysisDataset
+from wind_up_v0.smart_data import add_smart_lat_long_to_cfg
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     from wind_up.analysis import AnalysisSpec
+    from wind_up.analysis_period import AnalysisPlan
     from wind_up.change import Change
     from wind_up.facts import WindFarmFacts
     from wind_up.schema import ColumnSchema
@@ -120,8 +127,8 @@ def v0_records(records: pd.DataFrame, *, columns: ColumnSchema, timebase: pd.Tim
     """Return ``records`` with v0's column names, the turbine column ``TurbineName`` and a ``ShutdownDuration``.
 
     Each role's column takes v0's name unless a column of that name is already there. Without a
-    ``ShutdownDuration`` column it is the period less the availability counter, a missing counter
-    reading as fully available; a ``ShutdownDuration`` column already there is kept as given.
+    ``ShutdownDuration`` column it is the period less the availability counter, missing where the
+    counter is; a ``ShutdownDuration`` column already there is kept as given.
     Raises without either.
     """
     renames = {columns.turbine: DataColumns.turbine_name}
@@ -135,13 +142,13 @@ def v0_records(records: pd.DataFrame, *, columns: ColumnSchema, timebase: pd.Tim
             msg = "v0 reads a ShutdownDuration column; the records have none and no availability role to derive it"
             raise MethodConfigurationError(msg)
         period = timebase.total_seconds()
-        out[DataColumns.shutdown_duration] = period - out[columns.availability].fillna(period)
+        out[DataColumns.shutdown_duration] = period - out[columns.availability]
     return out.rename_axis(index=TIMESTAMP_COL)
 
 
 @dataclass
 class BinnedPowerCurveMethod:
-    """v0's binned power curve method, one v0 run per analysis.
+    """v0's binned power curve method, one v0 comparison per group of subjects sharing a plan.
 
     Requires the turbine table's ``rotor_diameter_m``, the records' turbine and power roles and,
     when the records carry no ``ShutdownDuration`` column, the availability role, from which
@@ -231,65 +238,110 @@ class BinnedPowerCurveMethod:
                 "asks v0 to find its own; give one or the other"
             )
             raise MethodConfigurationError(msg)
-        return [self._answer(facts, analysis) for analysis in analyses]
+        labels = facts.record_labels() if analyses else None
+        return [self._answer(facts, analysis, record_labels=labels) for analysis in analyses]
 
-    def _answer(self, facts: WindFarmFacts, analysis: AnalysisSpec) -> AnalysisOutput:
-        """Run v0 once per uplift the analysis reports, and give its results.
+    def _answer(
+        self, facts: WindFarmFacts, analysis: AnalysisSpec, *, record_labels: pd.DataFrame | None = None
+    ) -> AnalysisOutput:
+        """Run v0 once per uplift the analysis reports, per group of subjects with one plan, and give its results.
 
-        A placebo turbine's row is v0's result for it as a placebo test; one v0 did not test, which
-        it does only with more than one reference, is a medium warning.
+        A subject's row is its group's result for it, with v0's ``sigma_test``. In a prepost analysis
+        each reference v0 tested against the group's other references is a placebo row. In a toggle
+        analysis each turbine with placebo timing is one, for every subject, from the first group v0
+        tested it in; one v0 did not test, which it does only with more than one reference, stays a
+        row of NaN with a medium warning. A subject that cannot be planned is a row of NaN.
         """
+        planned = facts.plan(analysis, record_labels=record_labels)
         subjects = facts.subjects_of(analysis)
-        placebo = list(analysis.placebo_timing)
-        warnings: list[AnalysisWarning] = list(facts.warnings())
-        runs: dict[str, tuple[pd.DataFrame, pd.DataFrame | str] | str] = {}
-        for report in (r for r in (AEP, CAMPAIGN) if r in analysis.report):
-            runs[report] = self._run_or_reason(facts, analysis, use_lt_distribution=report == AEP)
-        empty = {c: np.nan for c in PER_TURBINE_COLUMNS if c not in ("turbine", "placebo")}
-        rows = {t: {"turbine": t, **empty, "placebo": t in placebo} for t in [*subjects, *placebo]}
-        output: dict[str, Any] = {"analysis": analysis}
+        groups = _groups(planned.plans, subjects=subjects)
+        toggle = mode_of(facts, analysis) == TOGGLE
+        warnings: list[AnalysisWarning] = [*facts.warnings(), *planned.warnings, *self._northing_warnings(facts)]
+        empty = {c: np.nan for c in PER_TURBINE_COLUMNS if c not in ("turbine", "placebo", "placebo_for")}
+        rows = {t: {"turbine": t, **empty, "placebo": False, "placebo_for": None} for t in subjects}
+        placebo_rows: dict[tuple[str, str], dict[str, Any]] = {}
+        declared_for = ", ".join(subjects)
+        if toggle:
+            for turbine in analysis.placebo_timing:
+                placebo_rows[turbine, declared_for] = {
+                    "turbine": turbine,
+                    **empty,
+                    "placebo": True,
+                    "placebo_for": declared_for,
+                }
         per_reference: list[pd.DataFrame] = []
-        combined: dict[str, pd.DataFrame] = {}
-        for report, run in runs.items():
+        combined: dict[str, list[pd.DataFrame]] = {}
+        for report in (r for r in (AEP, CAMPAIGN) if r in analysis.report):
+            run = self._run_or_reason(facts, analysis, groups=groups, use_lt_distribution=report == AEP)
             if isinstance(run, str):
-                for subject in subjects:
-                    message = f"{NOT_MEASURED}{self.name} could not run for the {report} uplift: {run}"
-                    warnings.append(
-                        AnalysisWarning(severity="high", step=MEASURE_STEP, turbine=subject, message=message)
-                    )
-                continue
-            trdf, tdf = run
-            per_reference.append(trdf.assign(report=report))
-            if isinstance(tdf, str):
-                for subject in subjects:
-                    message = f"{NOT_MEASURED}v0 could not combine the {report} uplift's test-reference results: {tdf}"
-                    warnings.append(
-                        AnalysisWarning(severity="high", step=MEASURE_STEP, turbine=subject, message=message)
-                    )
-                continue
-            measured = tdf[tdf["test_wtg"].isin(subjects) & ~tdf["is_ref"]].set_index("test_wtg")
-            tested = tdf[tdf["test_wtg"].isin(placebo) & tdf["is_ref"]].set_index("test_wtg")
-            for turbine in [*subjects, *placebo]:
-                results = tested if turbine in placebo else measured
-                if turbine not in results.index:
-                    if turbine in placebo:
-                        message = f"{PLACEBO_NOT_MEASURED}v0 tested no placebo for the {report} uplift"
+                for _, members in groups:
+                    for subject in members:
+                        message = f"{NOT_MEASURED}{self.name} could not run for the {report} uplift: {run}"
                         warnings.append(
-                            AnalysisWarning(severity="medium", step=MEASURE_STEP, turbine=turbine, message=message)
+                            AnalysisWarning(severity="high", step=MEASURE_STEP, turbine=subject, message=message)
+                        )
+                continue
+            for (plan, members), (trdf, tdf) in zip(groups, run, strict=True):
+                per_reference.append(trdf.assign(report=report, plan=_plan_label(plan)))
+                if isinstance(tdf, str):
+                    for subject in members:
+                        message = (
+                            f"{NOT_MEASURED}v0 could not combine the {report} uplift's test-reference results: {tdf}"
+                        )
+                        warnings.append(
+                            AnalysisWarning(severity="high", step=MEASURE_STEP, turbine=subject, message=message)
                         )
                     continue
-                rows[turbine][f"{report}_uplift"] = float(results.loc[turbine, "p50_uplift"])
-                rows[turbine][f"{report}_sigma"] = float(results.loc[turbine, "sigma"])
-                pairs = trdf[trdf["test_wtg"] == turbine]
-                rows[turbine]["hours_on"] = float(pairs["pp_valid_hours_post"].min())
-                rows[turbine]["hours_off"] = float(pairs["pp_valid_hours_pre"].min())
-                rows[turbine]["actual_energy"] = _actual_energy(pairs)
-            combined[report] = measured
-        per_turbine = pd.DataFrame(list(rows.values()), columns=list(PER_TURBINE_COLUMNS))
-        output |= self._headline(analysis, per_turbine=per_turbine, combined=combined, warnings=warnings)
-        output["per_turbine"] = per_turbine
-        output["per_reference"] = pd.concat(per_reference, ignore_index=True) if per_reference else None
-        return AnalysisOutput(**output, warnings=tuple(warnings))
+                measured = tdf[tdf["test_wtg"].isin(members) & ~tdf["is_ref"]].set_index("test_wtg")
+                combined.setdefault(report, []).append(measured)
+                for subject in members:
+                    if subject in measured.index:
+                        _fill(rows[subject], report=report, result=measured.loc[subject], pairs=trdf, turbine=subject)
+                _fill_placebos(
+                    placebo_rows,
+                    tested=tdf[tdf["is_ref"]].set_index("test_wtg"),
+                    pairs=trdf,
+                    report=report,
+                    declared=list(analysis.placebo_timing) if toggle else None,
+                    placebo_for=declared_for if toggle else ", ".join(members),
+                    warnings=warnings,
+                )
+        per_turbine = pd.DataFrame([*rows.values(), *placebo_rows.values()], columns=list(PER_TURBINE_COLUMNS)).astype(
+            {"placebo": bool}
+        )
+        headline = self._headline(
+            analysis,
+            per_turbine=per_turbine,
+            combined={r: pd.concat(m) for r, m in combined.items()},
+            groups=len(groups),
+            warnings=warnings,
+        )
+        return AnalysisOutput(
+            analysis=analysis,
+            **headline,
+            per_turbine=per_turbine,
+            per_reference=pd.concat(per_reference, ignore_index=True) if per_reference else None,
+            warnings=tuple(warnings),
+            plans=planned.plans,
+        )
+
+    def _northing_warnings(self, facts: WindFarmFacts) -> list[AnalysisWarning]:
+        """Return a medium warning per data issue withholding northing alone, which v0's northing reads anyway."""
+        if not self.options.get("optimize_northing_corrections"):
+            return []
+        return [
+            AnalysisWarning(
+                severity="medium",
+                step=MEASURE_STEP,
+                turbine="all",
+                message=(
+                    f"{self.name}: v0 finds its own northing over the records data issue {c.name!r} withholds from "
+                    "northing; declare north offsets to keep them out"
+                ),
+            )
+            for c in facts.changes
+            if c.kind == DATA_ISSUE and NORTHING in c.withholds and UPLIFT not in c.withholds and not c.missing
+        ]
 
     def _headline(
         self,
@@ -297,68 +349,103 @@ class BinnedPowerCurveMethod:
         *,
         per_turbine: pd.DataFrame,
         combined: Mapping[str, pd.DataFrame],
+        groups: int,
         warnings: list[AnalysisWarning],
     ) -> dict[str, float]:
         """Return the analysis's uplift and sigma for each report v0 combined, from its subjects' results.
 
-        One subject gives its own. A group gives v0's total uplift of the group, or for a ``net``
-        combination the net uplift and no sigma, with a low warning added to ``warnings``.
+        One subject gives its own. One group of several gives v0's total uplift of the group, or for a
+        ``net`` combination the net uplift and no sigma, with a low warning added to ``warnings``.
+        Several groups give :func:`~wind_up.analysis.combine_subjects` by the analysis's combination.
         """
-        if len(subjects_only(per_turbine)) == 1 or (analysis.combination != NET and combined):
+        if not combined:
+            return {}
+        subjects = subjects_only(per_turbine)
+        if len(subjects) == 1 or (groups == 1 and analysis.combination != NET):
             return {
                 f"{report}_{figure}": value
                 for report, measured in combined.items()
                 for figure, value in zip(("uplift", "sigma"), _group_total(measured), strict=True)
             }
-        if not combined:
-            return {}
-        net = combine_subjects(AnalysisOutput(analysis=analysis, per_turbine=per_turbine))
-        message = (
-            f"{self.name} gives no sigma for a group's net uplift; each subject's sigma is in per_turbine, and "
-            "wind_up.combine_subjects gives the group's as a range"
+        result = combine_subjects(
+            AnalysisOutput(analysis=analysis, per_turbine=per_turbine), combination=analysis.combination
         )
-        warnings.append(AnalysisWarning(severity="low", step=COMBINE_STEP, turbine="all", message=message))
-        return {f"{report}_uplift": getattr(net, f"{report}_uplift") for report in combined}
+        if analysis.combination == NET:
+            message = (
+                f"{self.name} gives no sigma for a group's net uplift; each subject's sigma is in per_turbine, and "
+                "wind_up.combine_subjects gives the group's as a range"
+            )
+            warnings.append(AnalysisWarning(severity="low", step=COMBINE_STEP, turbine="all", message=message))
+        return {
+            f"{report}_{figure}": getattr(result, f"{report}_{figure}")
+            for report in combined
+            for figure in ("uplift", "sigma")
+        }
 
     def _run_or_reason(
-        self, facts: WindFarmFacts, analysis: AnalysisSpec, *, use_lt_distribution: bool
-    ) -> tuple[pd.DataFrame, pd.DataFrame | str] | str:
+        self,
+        facts: WindFarmFacts,
+        analysis: AnalysisSpec,
+        *,
+        groups: Sequence[tuple[AnalysisPlan, list[str]]],
+        use_lt_distribution: bool,
+    ) -> list[tuple[pd.DataFrame, pd.DataFrame | str]] | str:
         """Return :meth:`_run`'s results, or why v0 could not run for want of data."""
+        if not groups:
+            return "no subject could be planned"
         try:
-            return self._run(facts, analysis, use_lt_distribution=use_lt_distribution)
+            return self._run(facts, analysis, groups=groups, use_lt_distribution=use_lt_distribution)
         except MethodConfigurationError:
             raise
         except (ValueError, RuntimeError) as error:
             return str(error)
 
     def _run(
-        self, facts: WindFarmFacts, analysis: AnalysisSpec, *, use_lt_distribution: bool
-    ) -> tuple[pd.DataFrame, pd.DataFrame | str]:
-        """Return v0's per test-reference results of one run and their combination per turbine.
+        self,
+        facts: WindFarmFacts,
+        analysis: AnalysisSpec,
+        *,
+        groups: Sequence[tuple[AnalysisPlan, list[str]]],
+        use_lt_distribution: bool,
+    ) -> list[tuple[pd.DataFrame, pd.DataFrame | str]]:
+        """Return each group's v0 per test-reference results and their combination per turbine.
 
-        The combination is the reason instead when v0 cannot combine the results.
+        v0 preprocesses once over every group's records, then compares each group with its own
+        configuration. A group's combination is the reason instead when v0 cannot combine its results.
         """
-        cfg = self._config(facts, analysis, use_lt_distribution=use_lt_distribution)
+        configs = [
+            self._config(
+                facts,
+                analysis,
+                plan=plan,
+                subjects=members,
+                use_lt_distribution=use_lt_distribution,
+                groups=len(groups),
+            )
+            for plan, members in groups
+        ]
         modification = facts.measured(analysis)
-        records = self._records(facts, analysis, first=cfg.upgrade_first_dt_utc_start)
-        plot_cfg = PlotConfig(
-            show_plots=False,
-            save_plots=self.save_plots,
-            skip_per_turbine_plots=not self.per_turbine_plots,
-            plots_dir=cfg.out_dir / "plots",
-        )
-        inputs = AssessmentInputs.from_cfg(
-            cfg=cfg,
-            plot_cfg=plot_cfg,
-            scada_df=records,
-            metadata_df=_metadata(facts),
-            toggle_df=_toggle_frame(
+        records = self._records(facts, analysis, first=min(c.upgrade_first_dt_utc_start for c in configs))
+        metadata = _metadata(facts)
+        everyone = _preprocessing_config(configs)
+        index = pd.DatetimeIndex(records.index.unique()).sort_values()
+        toggle_dfs = [
+            _toggle_frame(
                 modification,
-                index=pd.DatetimeIndex(records.index.unique()).sort_values(),
+                index=index,
                 turbines=facts.turbine_names,
                 placebo=analysis.placebo_timing,
-                borrowed_from=facts.subjects_of(analysis)[0],
-            ),
+                borrowed_from=members[0],
+            )
+            for _, members in groups
+        ]
+        toggle_df = toggle_dfs[0]
+        inputs = AssessmentInputs.from_cfg(
+            cfg=everyone,
+            plot_cfg=self._plot_config(everyone),
+            scada_df=records,
+            metadata_df=metadata,
+            toggle_df=toggle_df,
             reanalysis_datasets=[ReanalysisDataset(id=r.name, data=r.records) for r in facts.reanalysis],
             cache_dir=self.cache_dir,
             mast_or_lidar_datasets=[
@@ -368,36 +455,89 @@ class BinnedPowerCurveMethod:
                 _comparison_exclusions(facts, analysis) if self.analysis_label_stage == "comparison" else None
             ),
         )
-        trdf = run_wind_up_analysis(inputs)
-        try:
-            tdf = combine_results(
-                trdf,
-                auto_choose_refs=self.auto_choose_refs,
-                plot_config=plot_cfg if self.save_plots else None,
+        results: list[tuple[pd.DataFrame, pd.DataFrame | str]] = []
+        for cfg, group_toggle_df in zip(configs, toggle_dfs, strict=True):
+            cfg = add_smart_lat_long_to_cfg(md=metadata, cfg=cfg)  # noqa: PLW2901
+            plot_cfg = self._plot_config(cfg)
+            group_inputs = dataclasses.replace(
+                inputs,
+                wf_df=inputs.wf_df.copy(),
+                cfg=cfg,
+                plot_cfg=plot_cfg,
+                pre_post_splitter=_BoundedSplitter(cfg=cfg, toggle_df=group_toggle_df),
             )
-        except (ValueError, KeyError) as error:
-            return trdf, f"{type(error).__name__}: {error}"
-        return trdf, tdf
+            trdf = run_wind_up_analysis(group_inputs)
+            try:
+                tdf = combine_results(
+                    trdf,
+                    auto_choose_refs=self.auto_choose_refs,
+                    plot_config=plot_cfg if self.save_plots else None,
+                )
+            except (ValueError, KeyError) as error:
+                results.append((trdf, f"{type(error).__name__}: {error}"))
+                continue
+            results.append((trdf, tdf))
+        return results
 
-    def _config(self, facts: WindFarmFacts, analysis: AnalysisSpec, *, use_lt_distribution: bool) -> WindUpConfig:
-        """Return v0's configuration for one run of ``analysis``."""
+    def _plot_config(self, cfg: WindUpConfig) -> PlotConfig:
+        """Return v0's plot configuration for a run writing to ``cfg``'s folder."""
+        return PlotConfig(
+            show_plots=False,
+            save_plots=self.save_plots,
+            skip_per_turbine_plots=not self.per_turbine_plots,
+            plots_dir=cfg.out_dir / "plots",
+        )
+
+    def _config(
+        self,
+        facts: WindFarmFacts,
+        analysis: AnalysisSpec,
+        *,
+        plan: AnalysisPlan,
+        subjects: Sequence[str],
+        use_lt_distribution: bool,
+        groups: int = 1,
+    ) -> WindUpConfig:
+        """Return v0's configuration comparing ``subjects``, which share ``plan``.
+
+        The references are the plan's power references, in the analysis's order where it names them.
+        A prepost before period runs from the plan's start to its changeover, and the after period from
+        the changeover's end to the plan's end. With the option ``years_offset_for_pre_period`` the
+        prepost dates are 0.x's: the after period ends with the analysis's period when it has an end,
+        and the before period is the after period that many years earlier; the option ``prepost``
+        gives them as they are. See :meth:`_prepost`. A
+        toggle's analysis runs from its subjects' first stated record within the plan to the plan's end.
+        """
         modification = facts.measured(analysis)
-        subjects = facts.subjects_of(analysis)
         turbines = _turbines(facts, turbine_type=self.turbine_type)
         by_name = {t.name: t for t in turbines}
-        references = [r for r in facts.turbine_references(analysis) if r not in subjects]
+        named = facts.turbine_references(analysis) if analysis.references is not None else []
+        references = [
+            *(r for r in named if r in plan.power_references),
+            *(r for r in plan.power_references if r not in named),
+        ]
         index = pd.DatetimeIndex(facts.records.index.unique()).sort_values()
         timebase = facts.timebase
-        start, end = analysis.period
-        last = (end - timebase) if end is not None else index.max()
-        first = _upgrade_first(modification, subjects=subjects, index=index, start=start)
+        toggle = mode_of(facts, analysis) == TOGGLE
+        last = plan.end - timebase
+        zero_x_dates = self.options.get("years_offset_for_pre_period") is not None or "prepost" in self.options
+        if zero_x_dates and not toggle and analysis.period[1] is not None:
+            last = analysis.period[1] - timebase
+        if toggle:
+            within = index[(index >= plan.start) & (index < plan.end)]
+            first = _upgrade_first(modification, subjects=subjects, index=within, start=plan.start)
+        else:
+            first = plan.works[1]
         out_root = Path(self.out_dir) if self.out_dir is not None else Path(tempfile.mkdtemp(prefix="v0_"))
         suffix = "" if len(analysis.report) == 1 else ("_aep" if use_lt_distribution else "_campaign")
+        folder = out_root / f"{analysis.name}{suffix}"
+        if groups > 1:
+            folder = folder / "_".join(subjects)
         cfg: dict[str, Any] = {
             **{k: v for k, v in self.options.items() if k != "toggle"},
             "assessment_name": analysis.name,
             "timebase_s": int(timebase.total_seconds()),
-            "out_dir": out_root / f"{analysis.name}{suffix}",
+            "out_dir": folder,
             "test_wtgs": [by_name[s] for s in subjects],
             "ref_wtgs": [by_name[r] for r in references],
             "non_wtg_ref_names": facts.measurement_references(analysis),
@@ -410,8 +550,7 @@ class BinnedPowerCurveMethod:
                 (t, pd.Timestamp(when), float(offset)) for t, when, offset in facts.north_offsets
             ],
         }
-        if modification.mode == "toggle":
-            _check_one_toggle(modification)
+        if toggle:
             cfg["toggle"] = {
                 "name": modification.name,
                 **self.options.get("toggle", {}),
@@ -420,9 +559,59 @@ class BinnedPowerCurveMethod:
                 "toggle_filename": "not_used",
                 "toggle_change_settling_filter_seconds": int(modification.settling_time.total_seconds()),
             }
-        _derive_dates(cfg, period_start=start, use_lt_distribution=use_lt_distribution)
+        else:
+            cfg["prepost"] = self._prepost(
+                plan, first=first, last=last, timebase=timebase, period_start=analysis.period[0]
+            )
+            cfg.setdefault("years_offset_for_pre_period", 0)
+        _derive_dates(cfg, use_lt_distribution=use_lt_distribution)
         cfg["out_dir"].mkdir(parents=True, exist_ok=True)
         return WindUpConfig.model_validate(cfg)
+
+    def _prepost(
+        self,
+        plan: AnalysisPlan,
+        *,
+        first: pd.Timestamp,
+        last: pd.Timestamp,
+        timebase: pd.Timedelta,
+        period_start: pd.Timestamp | None,
+    ) -> PrePost:
+        """Return v0's before and after periods: the plan's, or 0.x's from the options.
+
+        0.x's are the option ``prepost`` as given, or with ``years_offset_for_pre_period`` the after
+        period that many years earlier; either must start no earlier than the analysis's period, or
+        than the plan when the period is open.
+        """
+        given = self.options.get("prepost")
+        years = self.options.get("years_offset_for_pre_period")
+        if given is not None:
+            prepost = given if isinstance(given, PrePost) else PrePost.model_validate(given)
+            option = "prepost"
+        elif years is not None:
+            prepost = PrePost(
+                pre_first_dt_utc_start=first - pd.DateOffset(years=years),
+                pre_last_dt_utc_start=min(last - pd.DateOffset(years=years), first - timebase),
+                post_first_dt_utc_start=first,
+                post_last_dt_utc_start=last,
+            )
+            option = "years_offset_for_pre_period"
+        else:
+            return PrePost(
+                pre_first_dt_utc_start=plan.start,
+                pre_last_dt_utc_start=plan.works[0] - timebase,
+                post_first_dt_utc_start=first,
+                post_last_dt_utc_start=last,
+            )
+        bound = plan.start if period_start is None else period_start
+        if prepost.pre_first_dt_utc_start < bound:
+            msg = (
+                f"{self.name}: {option} puts {plan.turbine}'s before period from {prepost.pre_first_dt_utc_start}, "
+                f"before {'its plan' if period_start is None else 'the analysis period'} starts at {bound}; widen "
+                "the analysis period"
+            )
+            raise MethodConfigurationError(msg)
+        return prepost
 
     def _records(self, facts: WindFarmFacts, analysis: AnalysisSpec, *, first: pd.Timestamp) -> pd.DataFrame:
         """Return the facts' records in v0's columns, with ``exclude_row`` flagging what v0 must leave out.
@@ -617,19 +806,6 @@ def _v0_placebo(modification: Change, *, analysis: AnalysisSpec, references: Seq
     return [r for r in references if not modification.affects(r)]
 
 
-def _check_one_toggle(modification: Change) -> None:
-    """Raise unless each turbine's toggle is its last phase: v0 reads one toggle running to the end of the records."""
-    for turbine in modification.turbines or ():
-        phases = modification.phases(turbine)
-        toggles = [i for i, (_, state) in enumerate(phases) if is_toggle(state)]
-        if toggles and toggles != [len(phases) - 1]:
-            msg = (
-                f"v0 reads one toggle running to the end of the records; modification {modification.name!r} gives "
-                f"{turbine!r} a phase after its toggle, or more than one toggle"
-            )
-            raise MethodConfigurationError(msg)
-
-
 def _toggle_frame(
     modification: Change,
     *,
@@ -643,16 +819,27 @@ def _toggle_frame(
     With a frame per turbine or a placebo, v0's frame is indexed by turbine and timestamp over
     ``turbines``: a turbine the modification toggles has its own timing, a placebo turbine its placebo
     timing, and every other turbine the timing of ``borrowed_from``, a turbine the modification toggles,
-    as v0 tests a reference against a shared toggle.
+    as v0 tests a reference against a shared toggle. A turbine without one toggle phase borrows too.
     """
     if modification.mode != "toggle":
         return None
+    toggled = {t: timing for t in modification.turbines or () if (timing := _toggle_of(modification, t)) is not None}
+    borrowed = toggled.get(borrowed_from) if borrowed_from is not None else None
+    if borrowed is None:
+        borrowed = next(iter(toggled.values()))
     if not modification.per_turbine and not placebo:
-        return _as_frame(modification.toggle_timing(modification.turbines[0]), index=index)  # type: ignore[index]
-    own = {t: modification.toggle_timing(t) for t in modification.turbines or ()} | dict(placebo or {})
-    borrowed = modification.toggle_timing(borrowed_from or modification.turbines[0])  # type: ignore[index]
+        return _as_frame(borrowed, index=index)
+    own = toggled | dict(placebo or {})
     frames = {t: _as_frame(own.get(t, borrowed), index=index) for t in turbines}
     return pd.concat(frames, names=[DataColumns.turbine_name, TIMESTAMP_COL])
+
+
+def _toggle_of(modification: Change, turbine: str) -> ToggleSchedule | pd.DataFrame | None:
+    """Return the toggle ``turbine`` runs under ``modification``, None when it has not one toggle phase."""
+    try:
+        return modification.toggle_timing(turbine)
+    except ValueError:
+        return None
 
 
 def _as_frame(timing: ToggleSchedule | pd.DataFrame, *, index: pd.DatetimeIndex) -> pd.DataFrame:
@@ -722,13 +909,11 @@ def _in_window(index: pd.DatetimeIndex, start: pd.Timestamp, end: pd.Timestamp) 
     return np.asarray((index >= start) & (index < end))
 
 
-def _derive_dates(cfg: dict[str, Any], *, period_start: pd.Timestamp | None, use_lt_distribution: bool) -> None:
+def _derive_dates(cfg: dict[str, Any], *, use_lt_distribution: bool) -> None:
     """Fill v0's dates not given, as v0's YAML loader works them out from its ``years_*`` fields.
 
-    A toggle's analysis starts at its first upgraded timestamp. A permanent modification's pre period
-    ends ``years_offset_for_pre_period`` years before the analysis does, at latest a period before
-    the modification, and starts that many years before the modification; an analysis period starting later
-    raises. The long-term period ends a week before a toggle starts, or with the pre
+    A toggle's analysis starts at its first upgraded timestamp; a prepost analysis at its before
+    period's start. The long-term period ends a week before a toggle starts, or with the before
     period, and lasts ``years_for_lt_distribution`` years; the detrend period ends with it, or with
     the analysis for a toggle detrended on its off records, and lasts ``years_for_detrend`` years.
 
@@ -751,33 +936,12 @@ def _derive_dates(cfg: dict[str, Any], *, period_start: pd.Timestamp | None, use
     if absent:
         msg = f"v0 needs the option(s) {absent}"
         raise MethodConfigurationError(msg)
-    upgrade_first = cfg["upgrade_first_dt_utc_start"]
     analysis_last = cfg["analysis_last_dt_utc_start"]
     if toggle is not None:
-        cfg.setdefault("analysis_first_dt_utc_start", upgrade_first)
-        lt_last = upgrade_first - LT_WEEK_BEFORE_TOGGLE
+        cfg.setdefault("analysis_first_dt_utc_start", cfg["upgrade_first_dt_utc_start"])
+        lt_last = cfg["upgrade_first_dt_utc_start"] - LT_WEEK_BEFORE_TOGGLE
     else:
-        if "prepost" not in cfg:
-            years = cfg.get("years_offset_for_pre_period")
-            if years is None:
-                msg = "v0 needs the option years_offset_for_pre_period, or prepost, for a permanent modification"
-                raise MethodConfigurationError(msg)
-            pre_last = analysis_last - pd.DateOffset(years=years)
-            pre_last = min(pre_last, upgrade_first - pd.Timedelta(seconds=cfg["timebase_s"]))
-            pre_first = upgrade_first - pd.DateOffset(years=years)
-            if period_start is not None and period_start > pre_first:
-                msg = (
-                    f"the analysis starts at {period_start}, after v0's pre period starts at {pre_first}; "
-                    "give the pre period as the option prepost"
-                )
-                raise MethodConfigurationError(msg)
-            cfg["prepost"] = PrePost(
-                pre_first_dt_utc_start=pre_first,
-                pre_last_dt_utc_start=pre_last,
-                post_first_dt_utc_start=upgrade_first,
-                post_last_dt_utc_start=analysis_last,
-            )
-        prepost = cfg["prepost"] if isinstance(cfg["prepost"], PrePost) else PrePost.model_validate(cfg["prepost"])
+        prepost: PrePost = cfg["prepost"]
         cfg.setdefault("analysis_first_dt_utc_start", prepost.pre_first_dt_utc_start)
         lt_last = prepost.pre_last_dt_utc_start
     analysis_span = {"first_dt_utc_start": cfg["analysis_first_dt_utc_start"], "last_dt_utc_start": analysis_last}
@@ -795,4 +959,90 @@ def _derive_dates(cfg: dict[str, Any], *, period_start: pd.Timestamp | None, use
     cfg.setdefault("detrend_last_dt_utc_start", detrend_last)
     cfg.setdefault(
         "detrend_first_dt_utc_start", cfg["detrend_last_dt_utc_start"] - pd.DateOffset(years=cfg["years_for_detrend"])
+    )
+
+
+class _BoundedSplitter(PrePostSplitter):
+    """v0's splitter, with the before and after records also cut at the end of the analysis."""
+
+    def split(self, df: pd.DataFrame, test_wtg_name: str) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """Split as v0 does, keeping no before or after record later than ``analysis_last_dt_utc_start``."""
+        test_df, pre_df, post_df = super().split(df, test_wtg_name)
+        last = self.cfg.analysis_last_dt_utc_start
+        return test_df, pre_df[pre_df.index <= last], post_df[post_df.index <= last]
+
+
+def _groups(plans: Mapping[str, AnalysisPlan], *, subjects: Sequence[str]) -> list[tuple[AnalysisPlan, list[str]]]:
+    """Return the planned subjects grouped by span, changeover and power references, in the order of ``subjects``."""
+    groups: dict[tuple, tuple[AnalysisPlan, list[str]]] = {}
+    for subject in subjects:
+        plan = plans.get(subject)
+        if plan is None:
+            continue
+        key = (plan.start, plan.end, plan.works, frozenset(plan.power_references) - set(subjects))
+        groups.setdefault(key, (plan, []))[1].append(subject)
+    return list(groups.values())
+
+
+def _plan_label(plan: AnalysisPlan) -> str:
+    """Return a plan's span and changeover as text, for the per-reference table."""
+    return f"{plan.start}..{plan.works[0]}..{plan.works[1]}..{plan.end}"
+
+
+def _fill_placebos(
+    rows: dict[tuple[str, str], dict[str, Any]],
+    *,
+    tested: pd.DataFrame,
+    pairs: pd.DataFrame,
+    report: str,
+    declared: Sequence[str] | None,
+    placebo_for: str,
+    warnings: list[AnalysisWarning],
+) -> None:
+    """Write one group's placebo results for ``report`` into ``rows``, keyed by turbine and ``placebo_for``.
+
+    The placebos are the ``declared`` turbines, each kept from the first group that tested it, with a
+    medium warning for one a group did not test; or, when None, every turbine the group tested as a
+    reference.
+    """
+    for turbine in tested.index if declared is None else declared:
+        if turbine not in tested.index:
+            message = f"{PLACEBO_NOT_MEASURED}v0 tested no placebo for the {report} uplift"
+            warnings.append(AnalysisWarning(severity="medium", step=MEASURE_STEP, turbine=turbine, message=message))
+            continue
+        empty = {c: np.nan for c in PER_TURBINE_COLUMNS if c not in ("turbine", "placebo", "placebo_for")}
+        row = rows.setdefault(
+            (turbine, placebo_for), {"turbine": turbine, **empty, "placebo": True, "placebo_for": placebo_for}
+        )
+        if declared is not None and np.isfinite(row[f"{report}_uplift"]):
+            continue
+        _fill(row, report=report, result=tested.loc[turbine], pairs=pairs, turbine=turbine)
+
+
+def _fill(row: dict[str, Any], *, report: str, result: pd.Series, pairs: pd.DataFrame, turbine: str) -> None:
+    """Write one turbine's v0 result for ``report`` into its per-turbine row, with its own sigma."""
+    row[f"{report}_uplift"] = float(result["p50_uplift"])
+    row[f"{report}_sigma"] = float(result["sigma_test"])
+    own = pairs[pairs["test_wtg"] == turbine]
+    row["hours_on"] = float(own["pp_valid_hours_post"].min())
+    row["hours_off"] = float(own["pp_valid_hours_pre"].min())
+    row["actual_energy"] = _actual_energy(own)
+
+
+def _preprocessing_config(configs: Sequence[WindUpConfig]) -> WindUpConfig:
+    """Return the configuration v0 preprocesses every group with: the first's, over every group's turbines and dates."""
+    if len(configs) == 1:
+        return configs[0]
+    tests = list({t.name: t for c in configs for t in c.test_wtgs}.values())
+    names = {t.name for t in tests}
+    refs = list({t.name: t for c in configs for t in c.ref_wtgs if t.name not in names}.values())
+    return configs[0].model_copy(
+        update={
+            "test_wtgs": tests,
+            "ref_wtgs": refs,
+            "lt_first_dt_utc_start": min(c.lt_first_dt_utc_start for c in configs),
+            "detrend_first_dt_utc_start": min(c.detrend_first_dt_utc_start for c in configs),
+            "analysis_first_dt_utc_start": min(c.analysis_first_dt_utc_start for c in configs),
+            "analysis_last_dt_utc_start": max(c.analysis_last_dt_utc_start for c in configs),
+        }
     )

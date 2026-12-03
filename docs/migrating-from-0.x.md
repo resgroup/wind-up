@@ -76,17 +76,29 @@ so one declaration of a wind farm can be answered by it and by the v1 methods. T
 On this route some things that were configuration in 0.x come from the facts instead:
 
 - **Downtime.** v0 filters downtime by a `ShutdownDuration` column. When the records have none,
-  it is derived as the record's period less the availability counter, and a missing counter reading
-  counts as fully available. To keep a downtime definition of your own, give the records a
+  it is derived as the record's period less the availability counter, and is missing where the
+  counter is. To keep a downtime definition of your own, give the records a
   `ShutdownDuration` column before building the facts; it is then used as given.
 - **Northing.** The facts' declared `north_offsets` are used, not v0's own northing corrections.
   With no declared offsets, the option `optimize_northing_corrections` lets v0 find its own;
   giving both raises an error.
-- **Dates, test and reference turbines, toggle signal and settling time** come from the
-  modification (a `Change` of kind `"modification"`) and the analysis.
+- **Dates and references** come from each subject's plan (`facts.plan`): the before period runs
+  from the plan's start to the changeover, the after period from the changeover's end to the plan's
+  end, and the references are the plan's power references. The options `years_offset_for_pre_period`
+  and `prepost` keep 0.x's dates: the after period ends with the analysis's `period`, and the
+  before period is the after period that many years earlier, or `prepost` as given. The before
+  period must not start before the analysis's `period` (or the plan, when the period is open).
+- **Staggered subjects** are compared in groups that share a plan, after one preprocessing over every
+  group's records. Each subject's sigma is its own (v0's `sigma_test`). In a prepost analysis, each
+  reference v0 tests against the group's other references is a placebo row, so `combine_placebos`
+  works for prepost analyses too.
+- **Test turbines, toggle signal and settling time** come from the modification (a `Change` of kind
+  `"modification"`) and the analysis.
 - **Exclusion periods** are data issues withholding `"all"` (`Change(kind="data_issue", ...)`), and
   each modification's installation windows.
 
-The method's own options are the remaining fields of v0's `WindUpConfig` and `TurbineType`.
-Results can differ a little from a 0.x run of the same data for these reasons; the notebook states
-the differences it sees.
+The method's own options are the remaining fields of v0's `WindUpConfig` and `TurbineType`. Results
+can differ a little from a 0.x run of the same data for these reasons; the notebook states the
+differences it sees. The bundled method reproduces wind-up 0.7.1. Its bootstrap uncertainty differs
+from 0.5.x's, so against 0.5.x each turbine's uplift can differ by a few tenths of a percentage
+point and a campaign's headline by under 0.1 pp.

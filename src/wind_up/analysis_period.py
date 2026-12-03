@@ -201,7 +201,9 @@ def _flips(positions: np.ndarray, qualifies: np.ndarray) -> list[int]:
 
 def _timebase(index: pd.DatetimeIndex) -> pd.Timedelta:
     """Return the median step of ``index``; ten minutes for fewer than two records."""
-    return pd.Timedelta(np.median(np.diff(index.to_numpy()))) if len(index) > 1 else pd.Timedelta(minutes=10)
+    if len(index) < 2:  # noqa: PLR2004
+        return pd.Timedelta(minutes=10)
+    return pd.Timedelta(int(np.median(np.diff(index.asi8))), unit=index.unit)
 
 
 @dataclass(frozen=True)
@@ -568,6 +570,7 @@ def plan_toggle(
     valid: pd.DataFrame,
     candidates: Sequence[str],
     settings: PlanSettings = DEFAULT_PLAN_SETTINGS,
+    references_required: bool = True,
 ) -> AnalysisPlan:
     """Return a toggled turbine's plan over its toggle ``span``: every eligible candidate is a power reference.
 
@@ -582,7 +585,9 @@ def plan_toggle(
     :param valid: timestamps x turbines, True where a record is valid for uplift
     :param candidates: the turbines that may be power references
     :param settings: the reference share, distance limit and ranking
-    :raises ValueError: when the turbine has no record valid for uplift over the span, or no candidate is eligible
+    :param references_required: raise when no candidate is eligible
+    :raises ValueError: when the turbine has no record valid for uplift over the span, or no candidate is
+        eligible and ``references_required``
     """
     start, end = span
     timeline = _Timeline(
@@ -598,7 +603,7 @@ def plan_toggle(
         msg = f"{turbine}: no record is valid for uplift over its toggle {start}..{end}"
         raise ValueError(msg)
     references = tuple(timeline.usable_eligible(start, end))
-    if not references:
+    if not references and references_required:
         msg = f"{turbine}: no candidate is an eligible power reference over its toggle {start}..{end}"
         raise ValueError(msg)
     waking_only = {
