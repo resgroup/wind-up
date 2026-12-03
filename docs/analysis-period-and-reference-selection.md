@@ -149,10 +149,10 @@ unchanged for each test turbine.
 
 A declared span skips the search: `facts.plan(analysis, spans={subject: (start, end)})`, or
 `analysis_period` in a YAML declaration, for the campaign or per turbine. The span is used as given, and
-the candidates are still ranked with the best-ranked `k` as power references. With
-`force_references=True` (the YAML runner sets it when the declaration names `references`) every
-candidate valid for uplift over enough of the span is a power reference even when its works overlap it;
-the plan lists those as `forced` and the runner warns of each. A declared span with no power reference
+the eligible candidates are still ranked with the best-ranked `k` as power references. With
+`force_references=True` (the YAML runner sets it when the declaration names `references`) the
+candidates whose works overlap the span, and that are valid for uplift over enough of it, are added to
+those as power references; the plan lists them as `forced` and the runner warns of each. A declared span with no power reference
 leaves the subject unplanned.
 
 ## Toggle analyses
