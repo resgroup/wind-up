@@ -11,7 +11,9 @@ the labels are used solely for row selection.
 An optional **pairing filter** (``pairing_max_gap``) then drops any used row with no used row of the
 other segment nearby, so a filter that removes one segment's rows in some conditions also removes the
 other segment's rows from those conditions. Rows kept per segment after each selection stage are
-reported as ``SubjectMeasurement.selection_accounting`` and written to a selection CSV.
+reported as ``SubjectMeasurement.selection_accounting`` and written to a selection CSV. A caller of
+:meth:`ToggleEnergyRatioMethod.measure` may also mark records through ``left_out_cycle_column``: such
+a record removes its whole toggle cycle, so both states lose the same conditions.
 
 **Two legs, blended.** The test power is compared against two references, each estimated on
 its own row selection, and the two estimates are blended by minimum-variance weights, headline and
@@ -55,7 +57,9 @@ segment, and the headline is the blend of the legs at the weight the results CSV
 ref_total`` on the reference leg, the mean of the cycle's baseline rows on the block leg; no
 upgraded row enters it. ``"both_states"`` is the mean of the two states instead (``rho`` averaged
 over the states; the two states' cycle means averaged), for a campaign in which neither state is
-a true baseline. Either way a row's own state cannot move it between bins.
+a true baseline. ``"cycle"`` is the two states' cycle means of the test power, averaged, on both
+legs; the reference leg then also drops a cycle whose used rows lack either state. In every case a
+row's own state cannot move it between bins.
 """
 
 from __future__ import annotations
@@ -80,7 +84,7 @@ from wind_up.block_bootstrap import (
     bootstrap_ratio_uplift,
     combine_estimates,
 )
-from wind_up.conditions import condition_bins, energy_ratio_by_bin, validate_conditions
+from wind_up.conditions import condition_bins, energy_ratio_by_bin, label_column, validate_conditions
 from wind_up.diagnostics import DiagnosticContext, stages, write_common_diagnostics, write_run_config
 from wind_up.filtering import blank_missing
 from wind_up.labels import OFF, ON
@@ -141,7 +145,9 @@ _BLOCK_LEG = "block_mean"
 _COMBINED = "combined"
 # The subset choice runs 2**n - 1 estimates; refuse past this many references.
 _MAX_REFS_FOR_SUBSETS = 8
-_BIN_POWERS = ("baseline", "both_states")
+_BIN_POWERS = ("baseline", "both_states", "cycle")
+# Joins a named bin set's condition to a bin's name in a cell name.
+_SET_SEP = "|"
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +181,9 @@ class _Estimate:
     diagnostics: pd.DataFrame
     # The label-permuted bootstrap the decisions read; None for the blend (which decides nothing further).
     decision_boot: BootstrapResult | None = None
+    # The blend's per-cell resamples (a leg's own are in ``boot`` and ``decision_boot``).
+    resamples: dict[str, npt.NDArray[np.float64]] | None = None
+    permuted_resamples: dict[str, npt.NDArray[np.float64]] | None = None
 
     @property
     def decision_sigma(self) -> float:
@@ -294,9 +303,14 @@ class ToggleEnergyRatioMethod:
         a used row within this gap, inclusive (a gap of exactly ``pairing_max_gap`` is kept). Must be
         a positive whole multiple of the timebase; ``None`` disables pairing.
     :param bin_power: the per-row power the bins and ``power_band`` read (see the module docstring):
-        ``"baseline"`` (default) or ``"both_states"``.
+        ``"baseline"`` (default), ``"both_states"`` or ``"cycle"``.
     :param power_band: when set, ``(lo, hi]`` in kW: each leg keeps only the used rows whose bin
         power lies in it, and estimates its uplift over those. ``None`` keeps every used row.
+    :param power_bin_sets: further sets of power bins to report, as bin edges in kW by set name. Each
+        is reported as the condition ``power:<name>``, beside the ``power`` condition's own bins when
+        that is asked for. All sets share one bootstrap, so their resamples pair up draw by draw.
+    :param keep_resamples: return the resampled uplifts of every cell, from the bootstrap and from
+        the label-permuted bootstrap, on the measurement.
     """
 
     name: str = "toggle_energy_ratio"
@@ -307,17 +321,29 @@ class ToggleEnergyRatioMethod:
     n_resamples: int = 1000
     bootstrap_seed: int = 0
     pairing_max_gap: pd.Timedelta | None = None
-    bin_power: Literal["baseline", "both_states"] = "baseline"
+    bin_power: Literal["baseline", "both_states", "cycle"] = "baseline"
     power_band: tuple[float, float] | None = None
+    power_bin_sets: Mapping[str, Sequence[float]] | None = None
+    keep_resamples: bool = False
     _columns: ColumnSchema | None = field(default=None, init=False, repr=False)
     _given_cycle: pd.Timedelta | None = field(default=None, init=False, repr=False)
     _given_datum: pd.Timestamp | None = field(default=None, init=False, repr=False)
     _timebase: pd.Timedelta | None = field(default=None, init=False, repr=False)
     _rated_power_kw: float | None = field(default=None, init=False, repr=False)
     _left_out_column: str | None = field(default=None, init=False, repr=False)
+    _left_out_cycle_column: str | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Validate ``conditions``, ``bin_power`` and ``power_band``."""
+        """Validate ``conditions``, ``bin_power``, ``power_band`` and ``power_bin_sets``."""
+        for set_name, edges in (self.power_bin_sets or {}).items():
+            values = np.asarray(list(edges), dtype=float)
+            increasing = len(values) > 1 and np.isfinite(values).all() and (np.diff(values) > 0).all()
+            if _SET_SEP in set_name or not increasing:
+                msg = (
+                    f"{self.name}: power_bin_sets[{set_name!r}] needs a name without {_SET_SEP!r} and at least two "
+                    f"finite, increasing edges, got {list(edges)}"
+                )
+                raise ValueError(msg)
         validate_conditions(self.conditions, supported=_SUPPORTED_CONDITIONS, method_name=self.name)
         if self.bin_power not in _BIN_POWERS:
             msg = f"{self.name}: bin_power must be one of {_BIN_POWERS}, got {self.bin_power!r}"
@@ -369,6 +395,7 @@ class ToggleEnergyRatioMethod:
         timebase: pd.Timedelta | None = None,
         rated_power_kw: float | None = None,
         left_out_column: str | None = None,
+        left_out_cycle_column: str | None = None,
     ) -> SubjectMeasurement:
         """Measure one subject's uplift over its on and off records and write its diagnostics.
 
@@ -383,6 +410,8 @@ class ToggleEnergyRatioMethod:
         :param rated_power_kw: the subject's rating, required when ``"power"`` is in ``conditions``
         :param left_out_column: a boolean column of the records, never NaN, marking records left out of
             the comparison; a marked reference record leaves its timestamp out of the reference leg
+        :param left_out_cycle_column: a boolean column of the records, never NaN; a marked record leaves
+            its whole toggle cycle out of the comparison, on both legs
         """
         columns.require_roles(("active_power",))
         if VALID_UPLIFT_COL not in records.records.columns:
@@ -399,6 +428,7 @@ class ToggleEnergyRatioMethod:
             rated_power_kw=rated_power_kw,
             left_out_column=left_out_column,
         )
+        bound._left_out_cycle_column = left_out_cycle_column  # noqa: SLF001 - its own class
         return bound._estimate_one(records)  # noqa: SLF001 - its own class
 
     def _bound(
@@ -569,7 +599,9 @@ class ToggleEnergyRatioMethod:
             rows=rows,
         )
         est = (
-            _combine(components[_REFERENCE_LEG], components[_BLOCK_LEG], upgraded=rows.upgraded, bins=self._bins())
+            _combine(
+                components[_REFERENCE_LEG], components[_BLOCK_LEG], upgraded=rows.upgraded, bin_sets=self._bin_sets()
+            )
             if _REFERENCE_LEG in components
             else components[_BLOCK_LEG]
         )
@@ -602,6 +634,7 @@ class ToggleEnergyRatioMethod:
             subsets=subsets,
             n_refs_available=n_refs_available,
         )
+        resamples, permuted_resamples = _resample_frames(est) if self.keep_resamples else (None, None)
         return SubjectMeasurement(
             p50_overall=float(est.uplift),
             p50_by_condition=est.per_bin,
@@ -609,6 +642,8 @@ class ToggleEnergyRatioMethod:
             uncertainty_diagnostics=_harness_diagnostics(est.diagnostics),
             labeled_rows=self._labeled_rows(mi, wide=wide, test=test, used=est.used, rows=rows, label=est.label),
             selection_accounting=est.accounting,
+            resamples=resamples,
+            permuted_resamples=permuted_resamples,
         )
 
     def _component(
@@ -645,9 +680,8 @@ class ToggleEnergyRatioMethod:
         test_pw = wide[test].to_numpy(dtype=float)
         campaign = baseline | rows.upgraded
         ids = block_ids(wide.index, start=datum, block=block) if block is not None and campaign.any() else None
-        selection = self._selection(
-            mi, wide=wide, test=test, refs=refs, rows=rows, ids=ids, both_states=mode == _BLOCK_LEG
-        )
+        both_states = mode == _BLOCK_LEG or self.bin_power == "cycle"
+        selection = self._selection(mi, wide=wide, test=test, refs=refs, rows=rows, ids=ids, both_states=both_states)
         used = selection.blocked.to_numpy()
         ref_total = self._reference_total(mode=mode, wide=wide, refs=refs, test_pw=test_pw, used=used, ids=ids)
 
@@ -674,17 +708,23 @@ class ToggleEnergyRatioMethod:
         recoverable = np.isfinite(rho_base) and rho_base != 0 and np.isfinite(rho_up)
         uplift = rho_up / rho_base - 1.0 if recoverable else np.nan
 
-        per_bin = (
+        frames = [
             self._conditional_frame(
                 test_pw=test_pw,
                 ref_total=ref_total,
                 label=label,
                 baseline=used & baseline,
                 upgraded=used & rows.upgraded,
-            ).rename(columns={"sum_actual": f"sum_actual_{mode}", "sum_counterfactual": f"sum_counterfactual_{mode}"})
-            if "power" in self.conditions
-            else None
-        )
+                condition=condition,
+                bins=edges,
+            )
+            for condition, edges in self._bin_sets().items()
+        ]
+        per_bin = None
+        if frames:
+            per_bin = (frames[0] if len(frames) == 1 else pd.concat(frames, ignore_index=True)).rename(
+                columns={"sum_actual": f"sum_actual_{mode}", "sum_counterfactual": f"sum_counterfactual_{mode}"}
+            )
 
         # Uncertainty runs strictly after the uplift, off the same frozen row selection and bin
         # assignment, and only when there is a finite uplift to qualify.
@@ -716,10 +756,9 @@ class ToggleEnergyRatioMethod:
             decision_boot = _run_bootstrap(up_p, base_p)
         uplift_by_cell = {_OVERALL: uplift}
         if per_bin is not None:
-            per_bin["sigma_uplift"] = [_cell_sigma(boot, str(b)) for b in per_bin["condition_bin"]]
-            uplift_by_cell.update(
-                {str(b): float(u) for b, u in zip(per_bin["condition_bin"], per_bin["p50_uplift"], strict=True)}
-            )
+            cells = [_cell_key(c, b) for c, b in zip(per_bin["condition"], per_bin["condition_bin"], strict=True)]
+            per_bin["sigma_uplift"] = [_cell_sigma(boot, cell) for cell in cells]
+            uplift_by_cell.update({cell: float(u) for cell, u in zip(cells, per_bin["p50_uplift"], strict=True)})
         diagnostics = _uncertainty_diagnostics(
             boot,
             membership=membership,
@@ -850,6 +889,8 @@ class ToggleEnergyRatioMethod:
             assert self._rated_power_kw is not None  # noqa: S101 - guaranteed by __post_init__
             bins = condition_bins("power", rated_power_kw=self._rated_power_kw)
             labeled["power_bin"] = _on_test_rows(np.asarray(pd.cut(label, bins=bins)))
+        if self.power_bin_sets:
+            labeled[label_column("power")] = _on_test_rows(label)
         return labeled
 
     def _cell_membership(
@@ -865,13 +906,12 @@ class ToggleEnergyRatioMethod:
         """
         used_idx = np.flatnonzero(used)
         membership: dict[str, npt.NDArray[np.bool_]] = {_OVERALL: np.ones(len(used_idx), dtype=bool)}
-        if "power" not in self.conditions or not np.isfinite(label[used_idx]).any():
+        if not np.isfinite(label[used_idx]).any():
             return membership
-        assert self._rated_power_kw is not None  # noqa: S101 - guaranteed by __post_init__
-        bins = condition_bins("power", rated_power_kw=self._rated_power_kw)
-        assigned = pd.cut(label[used_idx], bins=bins)
-        for category in assigned.categories:
-            membership[str(category)] = np.asarray(assigned == category)
+        for condition, edges in self._bin_sets().items():
+            assigned = pd.cut(label[used_idx], bins=edges)
+            for category in assigned.categories:
+                membership[_cell_key(condition, category)] = np.asarray(assigned == category)
         return membership
 
     def _bootstrap(
@@ -917,8 +957,10 @@ class ToggleEnergyRatioMethod:
         label: npt.NDArray[np.float64],
         baseline: npt.NDArray[np.bool_],
         upgraded: npt.NDArray[np.bool_],
+        condition: str,
+        bins: list[float],
     ) -> pd.DataFrame:
-        """Per-power-bin uplift: ``rho_up(b) / rho_base(b) - 1``, on bins of ``label``.
+        """Per-power-bin uplift: ``rho_up(b) / rho_base(b) - 1``, on the ``bins`` of ``label``.
 
         Two decisions carry this, and both are needed:
 
@@ -933,21 +975,22 @@ class ToggleEnergyRatioMethod:
 
         Sparse bins report NaN with ``n_records = 0`` rather than being imputed.
         """
-        assert self._rated_power_kw is not None  # noqa: S101 - guaranteed by __post_init__
-        bins = condition_bins("power", rated_power_kw=self._rated_power_kw)
         counterfactual = _per_bin_counterfactual(
             label=label, test_pw=test_pw, ref_total=ref_total, baseline=baseline, bins=bins
         )
         frame = energy_ratio_by_bin(label[upgraded], test_pw[upgraded], counterfactual[upgraded], bins=bins)
-        frame.insert(0, "condition", "power")
+        frame.insert(0, "condition", condition)
         return frame
 
-    def _bins(self) -> list[float] | None:
-        """Return the power bin edges when the method reports per bin; None otherwise."""
-        if "power" not in self.conditions:
-            return None
-        assert self._rated_power_kw is not None  # noqa: S101 - guaranteed by __post_init__
-        return condition_bins("power", rated_power_kw=self._rated_power_kw)
+    def _bin_sets(self) -> dict[str, list[float]]:
+        """Return the bin edges of every set of power bins the method reports, by condition name."""
+        sets: dict[str, list[float]] = {}
+        if "power" in self.conditions:
+            assert self._rated_power_kw is not None  # noqa: S101 - guaranteed by measure
+            sets["power"] = condition_bins("power", rated_power_kw=self._rated_power_kw)
+        for set_name, edges in (self.power_bin_sets or {}).items():
+            sets[f"power:{set_name}"] = [float(edge) for edge in edges]
+        return sets
 
     def _check_pairing_gap(self, timebase: pd.Timedelta) -> None:
         gap = self.pairing_max_gap
@@ -1002,7 +1045,7 @@ class ToggleEnergyRatioMethod:
         rho_up: float,
     ) -> npt.NDArray[np.float64]:
         """Per row, the power the bins and ``power_band`` read (``bin_power``); NaN where undefined."""
-        if mode == _REFERENCE_LEG:
+        if mode == _REFERENCE_LEG and self.bin_power != "cycle":
             scale = rho_base if self.bin_power == "baseline" else 0.5 * (rho_base + rho_up)
             return scale * ref_total
         if ids is None:
@@ -1053,8 +1096,9 @@ class ToggleEnergyRatioMethod:
     ) -> _Selection:
         """Return the used-row mask after each selection stage, each a bool Series on ``wide.index``.
 
-        ``ids`` are the toggle-cycle ids (``None`` when there are no campaign rows to tile). When
-        ``both_states`` (the block leg), the ``block`` stage drops every row of a block lacking either state.
+        ``ids`` are the toggle-cycle ids (``None`` when there are no campaign rows to tile). The
+        ``block`` stage drops every row of a block that holds a record marked in the left-out cycle
+        column on any of the turbines or, when ``both_states``, that lacks either state.
         """
         turbines = [test, *refs]
         filtered = self._filtered_mask(mi, wide=wide, test=test, refs=refs)
@@ -1070,6 +1114,15 @@ class ToggleEnergyRatioMethod:
             )
             kept = kept & (~in_segment | paired.baseline | paired.upgraded)
         paired_series = pd.Series(kept, index=wide.index)
+        cycle_flag = self._excluded(mi, turbines=turbines, index=wide.index, cycle=True).to_numpy()
+        if cycle_flag.any():
+            if ids is None:
+                msg = (
+                    f"{self.name}: the left-out cycle column {self._left_out_cycle_column!r} marks records but "
+                    f"there is no campaign row to tile into cycles."
+                )
+                raise ValueError(msg)
+            kept = kept & ~np.isin(ids, np.unique(ids[cycle_flag]))
         if ids is not None and both_states:
             both = blocks_with_both_states(ids, baseline=kept & rows.campaign_baseline, upgraded=kept & rows.upgraded)
             kept = kept & (~in_segment | both)
@@ -1127,14 +1180,17 @@ class ToggleEnergyRatioMethod:
             keep &= wide[turbine].notna()
         return keep
 
-    def _excluded(self, mi: SubjectRecords, *, turbines: list[str], index: pd.DatetimeIndex) -> pd.Series:
+    def _excluded(
+        self, mi: SubjectRecords, *, turbines: list[str], index: pd.DatetimeIndex, cycle: bool = False
+    ) -> pd.Series:
         """Boolean mask on *index*: timestamps at which any of ``turbines`` has a record left out.
 
-        Reads the left-out column of each listed turbine's rows (the test turbine and the references
+        Reads the left-out column (the left-out cycle column when ``cycle``) of each listed turbine's
+        rows (the test turbine and the references
         the mode uses), so a marked reference row counts the way a reference outage does. No column
         given or present: nothing is left out. A timestamp a turbine lacks is not left out. NaN raises.
         """
-        col = self._left_out_column
+        col = self._left_out_cycle_column if cycle else self._left_out_column
         excluded = pd.Series(data=False, index=index, dtype=bool)
         if not col or col not in mi.records.columns:
             return excluded
@@ -1307,6 +1363,12 @@ class ToggleEnergyRatioMethod:
             "toggle_datum": str(self._given_datum),
             "bin_power": self.bin_power,
             "power_band": None if self.power_band is None else list(self.power_band),
+            **({"left_out_cycle_col": self._left_out_cycle_column} if self._left_out_cycle_column else {}),
+            **(
+                {"power_bin_sets": {k: [float(e) for e in v] for k, v in self.power_bin_sets.items()}}
+                if self.power_bin_sets
+                else {}
+            ),
         }
         write_run_config(ctx, method_name=self.name, method_params=params)
 
@@ -1334,7 +1396,62 @@ def _per_bin_counterfactual(
     return rho_row * ref_total
 
 
-def _combine(a: _Estimate, b: _Estimate, *, upgraded: npt.NDArray[np.bool_], bins: list[float] | None) -> _Estimate:
+def _cell_key(condition: str, condition_bin: object) -> str:
+    """Cell name of one bin: the bin's own name for the ``power`` condition, prefixed for a named bin set."""
+    return str(condition_bin) if condition == "power" else f"{condition}{_SET_SEP}{condition_bin}"
+
+
+def _cell_condition(cell: str) -> tuple[str, str]:
+    """Return the ``(condition, condition_bin)`` a cell name stands for."""
+    if cell == _OVERALL:
+        return _OVERALL, _OVERALL
+    condition, sep, condition_bin = cell.rpartition(_SET_SEP)
+    return (condition, condition_bin) if sep else ("power", cell)
+
+
+def _resample_frames(est: _Estimate) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return the estimate's resampled uplifts, actual then label-permuted: a row per draw, a column per cell."""
+
+    def _frame(resamples: Mapping[str, npt.NDArray[np.float64]] | None) -> pd.DataFrame:
+        cells = list(resamples or {})
+        frame = pd.DataFrame({i: pd.Series((resamples or {})[cell]) for i, cell in enumerate(cells)})
+        if cells:
+            frame.columns = pd.MultiIndex.from_tuples(
+                [_cell_condition(cell) for cell in cells], names=["condition", "condition_bin"]
+            )
+        return frame.rename_axis(index="draw")
+
+    if est.resamples is not None:
+        return _frame(est.resamples), _frame(est.permuted_resamples)
+    return (
+        _frame(est.boot.resamples if est.boot is not None else None),
+        _frame(est.decision_boot.resamples if est.decision_boot is not None else None),
+    )
+
+
+def _blended_resamples(
+    blended_cells: Mapping[str, CombinedEstimate], boot_a: BootstrapResult | None, boot_b: BootstrapResult | None
+) -> dict[str, npt.NDArray[np.float64]]:
+    """Per cell, the two legs' draw-paired resamples blended at the cell's weight."""
+    out = {}
+    for cell, blend in blended_cells.items():
+        ra = boot_a.resamples.get(cell, np.array([])) if boot_a is not None else np.array([])
+        rb = boot_b.resamples.get(cell, np.array([])) if boot_b is not None else np.array([])
+        weight = blend.weight_a
+        if weight == 1.0:
+            out[cell] = ra
+        elif weight == 0.0:
+            out[cell] = rb
+        elif np.isfinite(weight) and len(ra) == len(rb):
+            out[cell] = weight * ra + (1.0 - weight) * rb
+        else:
+            out[cell] = np.array([])
+    return out
+
+
+def _combine(
+    a: _Estimate, b: _Estimate, *, upgraded: npt.NDArray[np.bool_], bin_sets: Mapping[str, list[float]]
+) -> _Estimate:
     """Blend the two legs' estimates by minimum-variance weights, headline and per bin.
 
     The weights (and the correlation they need) come from the two legs' label-permuted bootstraps,
@@ -1375,35 +1492,39 @@ def _combine(a: _Estimate, b: _Estimate, *, upgraded: npt.NDArray[np.bool_], bin
     used = a.used | b.used
     label = np.where(a.used, a.label, b.label)
     per_bin = None
-    if a.per_bin is not None and b.per_bin is not None and bins is not None:
-        fa = a.per_bin.set_index(a.per_bin["condition_bin"].astype(str))
-        fb = b.per_bin.set_index(b.per_bin["condition_bin"].astype(str))
-        upgraded_bin = pd.Series(pd.cut(label[used & upgraded], bins=bins).astype(str))
+    if a.per_bin is not None and b.per_bin is not None and bin_sets:
         records = []
-        for cell in fa.index:
-            ra, rb = fa.loc[cell], fb.loc[cell]
-            blend = _cell(cell, ra["p50_uplift"], ra["sigma_uplift"], rb["p50_uplift"], rb["sigma_uplift"])
-            blended_cells[cell] = blend
-            records.append(
-                {
-                    "condition": ra["condition"],
-                    "condition_bin": ra["condition_bin"],
-                    "p50_uplift": blend.estimate,
-                    "n_records": int((upgraded_bin == cell).sum()),
-                    **{f"{col}_{a.mode}": ra[f"{col}_{a.mode}"] for col in ("sum_actual", "sum_counterfactual")},
-                    **{f"{col}_{b.mode}": rb[f"{col}_{b.mode}"] for col in ("sum_actual", "sum_counterfactual")},
-                    f"weight_{a.mode}": blend.weight_a,
-                    "sigma_uplift": blend.sigma,
-                }
-            )
+        for condition, edges in bin_sets.items():
+            fa = a.per_bin[a.per_bin["condition"] == condition]
+            fb = b.per_bin[b.per_bin["condition"] == condition]
+            fa = fa.set_index(fa["condition_bin"].astype(str))
+            fb = fb.set_index(fb["condition_bin"].astype(str))
+            upgraded_bin = pd.Series(pd.cut(label[used & upgraded], bins=edges).astype(str))
+            for interval in fa.index:
+                ra, rb = fa.loc[interval], fb.loc[interval]
+                cell = _cell_key(condition, interval)
+                blend = _cell(cell, ra["p50_uplift"], ra["sigma_uplift"], rb["p50_uplift"], rb["sigma_uplift"])
+                blended_cells[cell] = blend
+                records.append(
+                    {
+                        "condition": ra["condition"],
+                        "condition_bin": ra["condition_bin"],
+                        "p50_uplift": blend.estimate,
+                        "n_records": int((upgraded_bin == interval).sum()),
+                        **{f"{col}_{a.mode}": ra[f"{col}_{a.mode}"] for col in ("sum_actual", "sum_counterfactual")},
+                        **{f"{col}_{b.mode}": rb[f"{col}_{b.mode}"] for col in ("sum_actual", "sum_counterfactual")},
+                        f"weight_{a.mode}": blend.weight_a,
+                        "sigma_uplift": blend.sigma,
+                    }
+                )
         per_bin = pd.DataFrame(records)
 
     combined_rows = pd.DataFrame(
         [
             {
                 "component": _COMBINED,
-                "condition": _OVERALL if cell == _OVERALL else "power",
-                "condition_bin": cell,
+                "condition": _cell_condition(cell)[0],
+                "condition_bin": _cell_condition(cell)[1],
                 "uplift": blend.estimate,
                 "sigma": blend.sigma,
                 f"weight_{a.mode}": blend.weight_a,
@@ -1431,6 +1552,8 @@ def _combine(a: _Estimate, b: _Estimate, *, upgraded: npt.NDArray[np.bool_], bin
         boot=None,
         accounting=a.accounting,
         diagnostics=diagnostics,
+        resamples=_blended_resamples(blended_cells, a.boot, b.boot),
+        permuted_resamples=_blended_resamples(blended_cells, a.decision_boot, b.decision_boot),
     )
 
 
@@ -1475,8 +1598,8 @@ def _uncertainty_diagnostics(
         cell_boot = boot.cells[cell] if boot is not None and cell in boot.cells else None
         rows.append(
             {
-                "condition": _OVERALL if cell == _OVERALL else "power",
-                "condition_bin": cell,
+                "condition": _cell_condition(cell)[0],
+                "condition_bin": _cell_condition(cell)[1],
                 "uplift": uplift_by_cell.get(cell, nan) if uplift_by_cell is not None else nan,
                 "n_upgraded_records": int((member & up_used).sum()),
                 "n_baseline_records": int((member & base_used).sum()),
