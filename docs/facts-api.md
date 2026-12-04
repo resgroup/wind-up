@@ -307,7 +307,7 @@ One question asked of the facts.
 | `combination` | `"inverse_variance"` | How a group of subjects' uplifts combine into the analysis's |
 | `placebo_timing` | none | Toggle only: a toggle that a reference turbine never applied, to measure it as a placebo |
 | `mode` | `None` | `"prepost"` or `"toggle"`; `None` is toggle when a measured modification toggles a subject within the period, prepost otherwise. A trial followed by a rollout is measured either way: the trial with `"toggle"`, the rollout with `"prepost"` |
-| `plan_settings` | `DEFAULT_PLAN_SETTINGS` | How each subject's span and power references are chosen: `plan_settings=PlanSettings(min_side=..., reference_share=...)`, imported from `wind_up.analysis_period` ([the settings](analysis-period-and-reference-selection.md#settings)). A campaign with less than three months before its changeover needs a lower `min_side`; one with a long farm-wide stop inside the span may need a lower `reference_share` |
+| `plan_settings` | `DEFAULT_PLAN_SETTINGS` | How each subject's span and power references are chosen (`wind_up.analysis_period.PlanSettings`). A campaign with less than three months before its changeover needs a lower `min_side` |
 
 **Subjects and references.** A subject must be a turbine the analysis's modification affects, and
 no turbine is both subject and reference. A default reference is a turbine that holds one constant
@@ -351,8 +351,7 @@ and returns a `Plans`: `plans` (subject to `AnalysisPlan`), `unplanned` (subject
 - **Candidates and eligibility.** The candidates are the analysis's turbine references, or every
   other turbine. A candidate is eligible when no modification switches it inside the span, so one
   changed before the span can serve, when it is valid for uplift over `reference_share` of the
-  span's records, and when it is within `max_reference_distance_d`. The share counts every record
-  of the span, including those in which the subject itself is down.
+  subject's valid records in the span, and when it is within `max_reference_distance_d`.
 - **What only removes records.** Operating conditions, data issues and the analyst's labels make
   records not valid for uplift, which shortens a side without ending the span.
 

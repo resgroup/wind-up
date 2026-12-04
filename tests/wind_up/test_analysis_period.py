@@ -131,7 +131,7 @@ class TestEligibility:
         extents = {f"T{i}": EXTENT for i in range(6)} | {"T3": (utc("2020-06-01"), EXTENT[1])}
         p = plan(line(6), extents=extents)
         assert "T3" not in p.power_references
-        assert p.waking_only["T3"] == "valid for uplift over 20 % of the span, under 50 %"
+        assert p.waking_only["T3"] == "valid for uplift over 20 % of T0's valid records in the span, under 50 %"
 
     def test_another_analysed_turbine_changed_inside_the_span_is_ineligible(self) -> None:
         works = {"T1": [(utc("2020-04-01"), utc("2020-04-03"))]}
@@ -223,7 +223,7 @@ class TestFallback:
         p = plan(line(6), extents=extents, settings=self.WHOLE_SPAN)
         assert p.end == TEST_WORKS[1] + 12 * MONTH
         assert p.power_references == ("T1", "T2", "T4", "T5")
-        assert p.waking_only["T3"] == "valid for uplift over 80 % of the span, under 100 %"
+        assert p.waking_only["T3"] == "valid for uplift over 80 % of T0's valid records in the span, under 100 %"
 
     def test_a_reference_valid_over_enough_of_the_span_is_kept(self) -> None:
         extents = {f"T{i}": EXTENT for i in range(6)} | {"T3": (EXTENT[0], utc("2020-06-01"))}
@@ -283,6 +283,20 @@ class TestTheReferenceShare:
             exclusions = [("T1", span[0], span[0] + gap)]
             p = plan(line(6), span=span, exclusions=exclusions)
             assert ("T1" in p.power_references) is eligible
+
+    def test_a_farm_wide_stop_does_not_count_against_a_reference(self) -> None:
+        """A stop of every turbine over 60 % of the span left every reference under 50 % of its records."""
+        span = (TEST_WORKS[0] - 12 * MONTH, TEST_WORKS[1] + 12 * MONTH)
+        stop = (span[0], span[0] + 0.6 * (span[1] - span[0]))
+        p = plan(line(6), span=span, exclusions=[(None, *stop)])
+        assert p.power_references == ("T1", "T2", "T3", "T4")
+
+    def test_a_reference_down_while_the_test_turbine_runs_still_counts_against_it(self) -> None:
+        span = (TEST_WORKS[0] - 12 * MONTH, TEST_WORKS[1] + 12 * MONTH)
+        stop = (span[0], span[0] + 0.6 * (span[1] - span[0]))
+        p = plan(line(6), span=span, exclusions=[("T1", *stop)])
+        assert "T1" not in p.power_references
+        assert p.waking_only["T1"].startswith("valid for uplift over 40 % of T0's valid records in the span")
 
     def test_the_share_is_a_setting(self) -> None:
         span = (TEST_WORKS[0] - 12 * MONTH, TEST_WORKS[1] + 12 * MONTH)
