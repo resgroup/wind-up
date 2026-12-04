@@ -191,7 +191,8 @@ class SubjectMeasurement:
     :param selection_accounting: records kept after each selection stage, per ``stage`` and ``segment``
     :param warnings: the analysis warnings the measurement raised
     :param resamples: the resampled uplifts behind the sigmas, when the method was asked to keep them:
-        a row per draw, a column per ``(condition, condition_bin)``
+        a row per draw, a column per ``(condition, condition_bin)``. An analysis output does not carry
+        them, so :func:`measurement_of` returns a measurement without them
     :param permuted_resamples: the same from the method's bootstrap with the on and off labels
         shuffled; its draws pair with those of ``resamples``
     """

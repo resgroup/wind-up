@@ -310,7 +310,8 @@ class ToggleEnergyRatioMethod:
         is reported as the condition ``power:<name>``, beside the ``power`` condition's own bins when
         that is asked for. All sets share one bootstrap, so their resamples pair up draw by draw.
     :param keep_resamples: return the resampled uplifts of every cell, from the bootstrap and from
-        the label-permuted bootstrap, on the measurement.
+        the label-permuted bootstrap, on the measurement :meth:`measure` returns. An analysis output
+        does not carry them, so :meth:`estimate` refuses the option.
     """
 
     name: str = "toggle_energy_ratio"
@@ -365,6 +366,9 @@ class ToggleEnergyRatioMethod:
         subjects by the energy they produced with the modification on. No AEP uplift is reported; the
         first analysis asking for one carries the one warning of it.
         """
+        if self.keep_resamples:
+            msg = f"{self.name}: keep_resamples is for measure(); an analysis output does not carry the resamples"
+            raise MethodConfigurationError(msg)
         for analysis in analyses:
             facts.check(analysis)
             modification = facts.measured(analysis)

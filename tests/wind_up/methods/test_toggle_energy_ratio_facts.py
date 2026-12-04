@@ -223,6 +223,13 @@ def test_a_configuration_error_fails_the_analysis() -> None:
         method.estimate(_facts(scada), [AnalysisSpec(name="x", changes="control")])
 
 
+def test_kept_resamples_are_refused_as_an_analysis_output_does_not_carry_them() -> None:
+    scada, _ = _noisy_toggle_case()
+    method = ToggleEnergyRatioMethod(keep_resamples=True)
+    with pytest.raises(MethodConfigurationError, match="keep_resamples"):
+        method.estimate(_facts(scada), [AnalysisSpec(name="x", changes="control")])
+
+
 def test_a_permanent_upgrade_is_refused() -> None:
     scada, _ = _noisy_toggle_case()
     facts = _facts(scada)
