@@ -183,6 +183,14 @@ reference: there is no cut to `k` and no pool rule, and a turbine with placebo t
 | `demotion_share` | 0.20 | the share of the rose above which a candidate is demoted |
 | `rose_source` | `none` | what the rose was built from, for the reports |
 
+`reference_share` is a share of every record in the span, so a farm-wide stop counts against every
+candidate even though the test turbine has no valid records then either. A span that holds a long
+stop can leave every candidate below 0.5 and the turbine unplanned (no candidate is an eligible power
+reference). Lower `reference_share` for that analysis with the stop's share of the span in mind: a
+toggle span that is one-third farm outage, with a seasonal filter withholding a further share, needs
+about 0.3. Set it on the analysis: `AnalysisSpec(..., plan_settings=PlanSettings(reference_share=0.3))`,
+with `PlanSettings` from `wind_up.analysis_period`.
+
 The benchmark's prepost campaign matrix lowers `min_side` to 14 days so that synthetic rollouts
 with short gaps between works still yield a reading; a real campaign should not.
 
