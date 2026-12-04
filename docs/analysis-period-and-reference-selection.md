@@ -50,9 +50,10 @@ figures on this page are drawn by `benchmarking/baselines/study_analysis_period_
 Over a candidate span `[start, end)`, another turbine is an eligible power reference when all three
 hold:
 
-1. **it is valid for uplift over enough of the span**: at least `reference_share` (50 %) of the span's
-   records (step 2 labels, less operating conditions not valid for uplift, data issues withholding
-   uplift and the analysis's labels);
+1. **it is valid for uplift over enough of the span**: in at least `reference_share` (50 %) of the
+   test turbine's records valid for uplift in the span (step 2 labels, less operating conditions not
+   valid for uplift, data issues withholding uplift and the analysis's labels). Only those records can
+   be compared, so a stop of the whole farm, or of the test turbine, does not count against a candidate;
 2. **no works window of its own overlaps the span**: no modification switches it inside the span. A
    turbine changed entirely before the span starts or entirely after it ends is fine; one changed
    during it is not;
@@ -87,8 +88,8 @@ The candidate **starts** are:
 - every candidate's own **first valid record**, so the selector can give up some before period to reach a
   reference whose data begins late;
 - for each candidate within the distance limit and each candidate end, the starts at which the candidate
-  becomes or stops being valid over `reference_share` of the span, so a reference with a long gap can be
-  reached by giving up the before period the gap would cost it.
+  becomes or stops being valid over `reference_share` of the test turbine's valid records, so a reference
+  with a long gap can be reached by giving up the before period the gap would cost it.
 
 The candidate **ends** mirror these, with `side_cap` (12 months) in place of `pre_cap`, works
 window **starts**, and candidates' last valid records. Only starts and ends that leave the test turbine
@@ -98,7 +99,8 @@ edges, one candidate at a time.
 Every start × end combination is evaluated. A span is **viable** when both periods are at least
 `min_side` (3 months by default) of the test turbine's time valid for uplift, and it has at least
 `min_references` (3) eligible power references. A candidate is eligible when it is valid for uplift over at
-least `reference_share` (50 %) of the span's records and has no works window inside it.
+least `reference_share` (50 %) of the test turbine's valid records in the span and has no works window
+inside it.
 
 The viable spans are then ranked, in this order:
 
@@ -173,7 +175,7 @@ reference: there is no cut to `k` and no pool rule, and a turbine with placebo t
 | `pre_cap` | 24 months | the longest before period sought |
 | `side_cap` | 12 months | the longest short period, and the longest after period, sought |
 | `min_side` | 3 months | the shortest period a chosen span may have |
-| `reference_share` | 0.5 | the least share of the span's records a power reference must be valid for uplift over |
+| `reference_share` | 0.5 | the least share of the test turbine's valid records in the span that a power reference must be valid for uplift over too |
 | `pool_size` | 4 | how many best-ranked candidates the pool rule looks at |
 | `pool_min_eligible` | 3 | how many of those must be eligible and within the distance limit |
 | `max_reference_distance_d` | 20 | the furthest a power reference may be, in rotor diameters |

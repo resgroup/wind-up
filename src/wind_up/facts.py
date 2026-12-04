@@ -530,7 +530,7 @@ class WindFarmFacts:
         longest stretch between other switches, and every eligible candidate is a power reference; it may
         have none when the analysis names a mast or LiDAR as a reference. A candidate is every other
         turbine, or the analysis's turbine references; it is eligible when no modification switches it
-        inside the span and it is valid for uplift over ``reference_share`` of it.
+        inside the span and it is valid for uplift over ``reference_share`` of the subject's valid records in it.
 
         Raises when the turbine table has no ``rotor_diameter_m``: distances are in rotor diameters.
 

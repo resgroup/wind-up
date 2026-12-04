@@ -1,10 +1,10 @@
 """Choose each test turbine's analysis span and power references from the campaign timeline.
 
 Time is measured in records valid for uplift: a side's length is the test turbine's valid time on that
-side. A power reference must be valid for uplift over at least ``reference_share`` of the span's records
-and have no works window inside it. A chosen span has at least ``min_references`` of them. Among the
-candidate spans, the pool rule comes first, then the shorter side, then post, then pre, then how many power
-references there are and how far the furthest is.
+side. A power reference must be valid for uplift over at least ``reference_share`` of the test turbine's
+records valid for uplift in the span, and have no works window inside it. A chosen span has at least
+``min_references`` of them. Among the candidate spans, the pool rule comes first, then the shorter side,
+then post, then pre, then how many power references there are and how far the furthest is.
 
 Candidates are ranked by distance, except that a candidate the test turbine is upwind of for more
 than ``demotion_share`` of the wind rose, within the wake effect reach, ranks behind every candidate
@@ -43,7 +43,8 @@ class PlanSettings:
     :param pre_cap: the longest pre side sought
     :param side_cap: the longest short side, and the longest post side, sought
     :param min_side: the shortest side a chosen span may have
-    :param reference_share: the least share of a span's records a power reference must be valid for uplift over
+    :param reference_share: the least share of the test turbine's valid records in a span that a power
+        reference must be valid for uplift over too
     :param pool_size: how many nearest candidates the pool rule looks at
     :param pool_min_eligible: how many of those must be eligible and within the distance limit
     :param max_reference_distance_d: the furthest a power reference may be, in rotor diameters
@@ -199,6 +200,11 @@ def _flips(positions: np.ndarray, qualifies: np.ndarray) -> list[int]:
     return [int(p) for p in np.where(qualifies[changes], positions[changes], positions[changes + 1])]
 
 
+def _shares(shared: np.ndarray, own: np.ndarray) -> np.ndarray:
+    """Return ``shared / own``, 0 where ``own`` is 0."""
+    return np.divide(shared, own, out=np.zeros(len(own)), where=own > 0)
+
+
 def _timebase(index: pd.DatetimeIndex) -> pd.Timedelta:
     """Return the median step of ``index``; ten minutes for fewer than two records."""
     if len(index) < 2:  # noqa: PLR2004
@@ -248,6 +254,13 @@ class _Timeline:
             raise ValueError(msg)
         # Per turbine, the count of valid records before each position of the index.
         self.counts = {str(t): np.concatenate([[0], np.cumsum(valid[t].to_numpy(dtype=bool))]) for t in valid.columns}
+        # Per other turbine, the count of records valid for both it and the test turbine.
+        own = valid[turbine].to_numpy(dtype=bool)
+        self.shared_counts = {
+            str(t): np.concatenate([[0], np.cumsum(own & valid[t].to_numpy(dtype=bool))])
+            for t in valid.columns
+            if str(t) != turbine
+        }
         self.distances_d = self.distances_from(turbine)
         offered = set(candidates) - {turbine}
         self.costs = self.wake_costs()
@@ -290,8 +303,12 @@ class _Timeline:
         return self.valid_records(turbine, start=start, end=end) * self.timebase
 
     def valid_share(self, other: str, *, start: pd.Timestamp, end: pd.Timestamp) -> float:
-        records = self.position(end) - self.position(start)
-        return self.valid_records(other, start=start, end=end) / records if records > 0 else 0.0
+        """Return the share of the test turbine's valid records in ``[start, end)`` that ``other`` is valid in too."""
+        own = self.valid_records(self.turbine, start=start, end=end)
+        shared = self.shared_counts.get(other)
+        if shared is None or own == 0:
+            return 0.0
+        return float(shared[self.position(end)] - shared[self.position(start)]) / own
 
     def has_data(self, other: str, *, start: pd.Timestamp, end: pd.Timestamp) -> bool:
         return self.valid_share(other, start=start, end=end) >= self.settings.reference_share
@@ -311,7 +328,7 @@ class _Timeline:
         if not self.has_data(other, start=start, end=end):
             share = self.valid_share(other, start=start, end=end)
             return (
-                f"valid for uplift over {share * 100:.0f} % of the span, under "
+                f"valid for uplift over {share * 100:.0f} % of {self.turbine}'s valid records in the span, under "
                 f"{self.settings.reference_share * 100:.0f} %"
             )
         return f"beyond {self.settings.max_reference_distance_d:g} D ({self.distances_d[other]:.1f} D)"
@@ -365,31 +382,33 @@ class _Timeline:
     def share_crossings(
         self, starts: Sequence[pd.Timestamp], ends: Sequence[pd.Timestamp]
     ) -> tuple[list[pd.Timestamp], list[pd.Timestamp]]:
-        """Return the starts and ends where a candidate's valid share of the span crosses ``reference_share``.
+        """Return the starts and ends where a candidate's share crosses ``reference_share``.
 
-        Starts are found against each of ``ends`` and ends against each of ``starts``, for every candidate
-        within the distance limit, among the starts and ends leaving the test turbine ``min_side`` of valid time.
+        The share is of the test turbine's records valid for uplift. Starts are found against each of ``ends``
+        and ends against each of ``starts``, for every candidate within the distance limit, among the starts
+        and ends leaving the test turbine ``min_side`` of valid time.
         """
         first, last = self.extents[self.turbine]
+        own = self.counts[self.turbine]
         start_range = (self.position(first), self.position(self.reach(self.settings.min_side, before=True)))
         end_range = (self.position(self.reach(self.settings.min_side, before=False)), self.position(last))
         crossing_starts: set[pd.Timestamp] = set()
         crossing_ends: set[pd.Timestamp] = set()
         for other in self.ranked:
-            counts = self.counts.get(other)
+            counts = self.shared_counts.get(other)
             if counts is None or not self.within(other):
                 continue
             for end in ends:
                 at = self.position(end)
                 positions = np.arange(start_range[0], min(start_range[1], at - 1) + 1)
-                shares = (counts[at] - counts[positions]) / (at - positions)
+                shares = _shares(counts[at] - counts[positions], own[at] - own[positions])
                 crossing_starts.update(
                     self.stamp(p) for p in _flips(positions, shares >= self.settings.reference_share)
                 )
             for start in starts:
                 at = self.position(start)
                 positions = np.arange(max(end_range[0], at + 1), end_range[1] + 1)
-                shares = (counts[positions] - counts[at]) / (positions - at)
+                shares = _shares(counts[positions] - counts[at], own[positions] - own[at])
                 crossing_ends.update(self.stamp(p) for p in _flips(positions, shares >= self.settings.reference_share))
         return sorted(crossing_starts), sorted(crossing_ends)
 
