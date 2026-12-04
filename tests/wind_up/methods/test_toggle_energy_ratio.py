@@ -69,6 +69,7 @@ def _run(
     timebase: pd.Timedelta | None = None,
     rated_power_kw: float | None = None,
     left_out_column: str | None = None,
+    left_out_cycle_column: str | None = None,
     **options: object,
 ) -> SubjectMeasurement:
     """Measure ``test`` on ``scada``, every other turbine a reference and every record valid."""
@@ -82,6 +83,7 @@ def _run(
         timebase=timebase,
         rated_power_kw=rated_power_kw,
         left_out_column=left_out_column,
+        left_out_cycle_column=left_out_cycle_column,
     )
 
 
@@ -1715,3 +1717,156 @@ class TestDiagnosticsShowTheReferenceLegRows:
         chosen = subsets.loc[subsets["chosen"], "refs"].item().split(";")
         assert chosen == ["R1"]
         assert ctx.plotted_references() == chosen
+
+
+# --- left-out cycles, cycle bin power, bin sets and kept resamples -----------------------------
+
+
+def _cycle_ids(index: pd.DatetimeIndex) -> np.ndarray:
+    return np.asarray((index - _DATUM) // _CYCLE)
+
+
+class TestLeftOutCycles:
+    def test_a_marked_record_leaves_its_whole_cycle_out_of_both_legs(self) -> None:
+        scada, schedule = _noisy_toggle_case()
+        flagged = _flag(scada, turbine="T1", every=50)
+        out = _estimate(flagged, schedule, left_out_cycle_column=_EXCLUDE_COL)
+        rows = out.labeled_rows
+        assert rows is not None
+        cycles = _cycle_ids(pd.DatetimeIndex(rows.index))
+        marked = np.isin(cycles, cycles[rows[_EXCLUDE_COL].to_numpy(dtype=bool)])
+        assert marked.sum() > rows[_EXCLUDE_COL].sum()
+        assert not rows.loc[marked, "used"].to_numpy().any()
+        assert rows.loc[~marked, "used"].to_numpy().all()
+
+    def test_a_marked_reference_record_leaves_the_cycle_out_of_the_reference_leg_only(self) -> None:
+        scada, schedule = _noisy_toggle_case()
+        scada = scada[scada[_TURBINE_COL] != "R2"]
+        flagged = _flag(scada, turbine="R1", every=50)
+        plain = _estimate(scada, schedule).selection_accounting
+        out = _estimate(flagged, schedule, left_out_cycle_column=_EXCLUDE_COL)
+        assert plain is not None
+        assert out.selection_accounting is not None
+        assert out.labeled_rows is not None
+
+        def kept(frame: pd.DataFrame) -> int:
+            return int(frame.loc[frame["stage"] == "block", "n_kept"].sum())
+
+        assert kept(out.selection_accounting) < kept(plain)
+        assert out.labeled_rows["used"].to_numpy().all(), "the block leg reads no reference"
+
+    def test_nothing_marked_changes_nothing(self) -> None:
+        scada, schedule = _noisy_toggle_case()
+        unmarked = scada.assign(**{_EXCLUDE_COL: False})
+        plain = _estimate(scada, schedule)
+        out = _estimate(unmarked, schedule, left_out_cycle_column=_EXCLUDE_COL)
+        assert out.p50_overall == plain.p50_overall
+        assert out.sigma_overall == plain.sigma_overall
+
+
+class TestCycleBinPower:
+    _SETS = {"halves": [-200.0, 600.0, 1400.0]}  # noqa: RUF012
+
+    def test_every_used_record_of_a_cycle_shares_one_bin_power(self) -> None:
+        scada, schedule = _noisy_toggle_case()
+        scada = scada.copy()
+        is_r1 = (scada[_TURBINE_COL] == "R1").to_numpy()
+        scada.loc[is_r1 & (np.cumsum(is_r1) % 9 == 0), _AVAIL_COL] = 0.0
+        out = _estimate(scada, schedule, bin_power="cycle", power_bin_sets=self._SETS)
+        rows = out.labeled_rows
+        assert rows is not None
+        used = rows[rows["used"]]
+        per_cycle = used.groupby(_cycle_ids(pd.DatetimeIndex(used.index)))
+        assert (per_cycle["label_power"].min() == per_cycle["label_power"].max()).all()
+        assert (per_cycle["segment"].agg(set) == {"baseline", "upgraded"}).all()
+
+    def test_the_reference_leg_drops_a_cycle_lacking_a_state(self) -> None:
+        scada, schedule = _noisy_toggle_case()
+        scada = scada.copy()
+        is_r1 = (scada[_TURBINE_COL] == "R1").to_numpy()
+        scada.loc[is_r1 & (np.cumsum(is_r1) % 9 == 0), _AVAIL_COL] = 0.0
+
+        def reference_leg_rows(bin_power: str) -> int:
+            wide = _estimate(scada[scada[_TURBINE_COL] != "R2"], schedule, bin_power=bin_power).uncertainty_diagnostics
+            assert wide is not None
+            overall = wide[wide["condition"] == "overall"].iloc[0]
+            return int(overall["n_upgraded_records_sum"] + overall["n_baseline_records_sum"])
+
+        assert reference_leg_rows("cycle") < reference_leg_rows("both_states")
+
+    def test_alone_the_block_leg_reads_as_with_both_states(self) -> None:
+        scada, schedule = _noisy_toggle_case()
+        alone = scada[scada[_TURBINE_COL] == "T1"]
+        kwargs = {"conditions": ("power",), "rated_power_kw": _RATED_KW}
+        cycle = _estimate(alone, schedule, bin_power="cycle", **kwargs)
+        both = _estimate(alone, schedule, bin_power="both_states", **kwargs)
+        pd.testing.assert_frame_equal(cycle.p50_by_condition, both.p50_by_condition)
+
+
+class TestPowerBinSets:
+    def test_a_set_with_the_standard_edges_reads_as_the_power_condition(self) -> None:
+        scada, schedule = _noisy_toggle_case()
+        edges = condition_bins("power", rated_power_kw=_RATED_KW)
+        out = _estimate(
+            scada, schedule, conditions=("power",), rated_power_kw=_RATED_KW, power_bin_sets={"again": edges}
+        )
+        frame = out.p50_by_condition
+        assert frame is not None
+        assert list(frame["condition"].unique()) == ["power", "power:again"]
+        standard = frame[frame["condition"] == "power"].drop(columns="condition").reset_index(drop=True)
+        named = frame[frame["condition"] == "power:again"].drop(columns="condition").reset_index(drop=True)
+        pd.testing.assert_frame_equal(named, standard)
+
+    def test_sets_are_reported_without_the_power_condition(self) -> None:
+        scada, schedule = _noisy_toggle_case()
+        plain = _estimate(scada, schedule)
+        out = _estimate(scada, schedule, power_bin_sets={"two": [-200.0, 600.0, 1400.0], "one": [-200.0, 1400.0]})
+        frame = out.p50_by_condition
+        assert frame is not None
+        assert frame.groupby("condition", sort=False).size().to_dict() == {"power:two": 2, "power:one": 1}
+        assert np.isfinite(frame["p50_uplift"]).all()
+        assert np.isfinite(frame["sigma_uplift"]).all()
+        assert out.p50_overall == plain.p50_overall
+        assert out.sigma_overall == plain.sigma_overall
+
+    @pytest.mark.parametrize("edges", [[100.0], [100.0, 100.0], [200.0, 100.0], [0.0, float("nan")]])
+    def test_bad_edges_raise(self, edges: list[float]) -> None:
+        with pytest.raises(ValueError, match="power_bin_sets"):
+            ToggleEnergyRatioMethod(power_bin_sets={"bad": edges})
+
+
+class TestKeptResamples:
+    def test_not_kept_by_default(self) -> None:
+        out = _estimate(*_noisy_toggle_case())
+        assert out.resamples is None
+        assert out.permuted_resamples is None
+
+    def test_a_column_per_cell_and_a_row_per_draw(self) -> None:
+        scada, schedule = _noisy_toggle_case()
+        out = _estimate(
+            scada, schedule, power_bin_sets={"two": [-200.0, 600.0, 1400.0]}, keep_resamples=True, n_resamples=200
+        )
+        assert out.resamples is not None
+        assert out.permuted_resamples is not None
+        assert out.p50_by_condition is not None
+        bins = out.p50_by_condition
+        expected = [("overall", "overall"), *zip(bins["condition"], bins["condition_bin"], strict=True)]
+        for frame in (out.resamples, out.permuted_resamples):
+            assert list(frame.columns) == expected
+            assert len(frame) == 200
+            assert np.isfinite(frame.to_numpy()).all()
+
+    def test_the_spread_of_the_resamples_is_the_reported_sigma_for_one_leg(self) -> None:
+        scada, schedule = _noisy_toggle_case()
+        alone = scada[scada[_TURBINE_COL] == "T1"]
+        out = _estimate(alone, schedule, keep_resamples=True)
+        assert out.resamples is not None
+        assert out.resamples[("overall", "overall")].std(ddof=1) == pytest.approx(out.sigma_overall)
+
+    def test_the_permuted_resamples_carry_no_uplift(self) -> None:
+        scada, schedule = _noisy_toggle_case(uplift=0.03)
+        out = _estimate(scada, schedule, keep_resamples=True)
+        assert out.resamples is not None
+        assert out.permuted_resamples is not None
+        assert out.resamples[("overall", "overall")].mean() == pytest.approx(0.03, abs=0.005)
+        assert abs(out.permuted_resamples[("overall", "overall")].mean()) < 0.01
