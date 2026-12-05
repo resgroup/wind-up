@@ -13,7 +13,15 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import pandas as pd
 
-from wind_up.analysis import AEP, CAMPAIGN, NET, PER_TURBINE_COLUMNS, AnalysisOutput
+from wind_up.analysis import (
+    AEP,
+    CAMPAIGN,
+    INVERSE_VARIANCE,
+    NET,
+    PER_TURBINE_COLUMNS,
+    AnalysisOutput,
+    combine_subjects,
+)
 from wind_up.analysis_warnings import AnalysisWarning
 from wind_up.farm import TurbineUplift, farm_uplift
 from wind_up.layout import LATITUDE_COL, LONGITUDE_COL, NAME_COL
@@ -350,18 +358,21 @@ def group_output(
     warnings: Sequence[AnalysisWarning] = (),
     placebo: Collection[str] = (),
     warn_no_aep: bool = True,
+    supports_inverse_variance: bool = False,
 ) -> AnalysisOutput:
     """Return the analysis's output from each subject's measurement, or why it could not be measured.
 
-    One measured subject gives the analysis its uplift and sigma. Several give the uplift of their
-    energy on the upgrade, leaving out any whose energy is unknown, and no sigma; asked for another
-    combination than ``net``, a medium warning says so. A subject not
-    measured is a row of NaN and a high warning beginning :data:`NOT_MEASURED`. No AEP uplift is
-    given; asking for one is a medium warning when ``warn_no_aep``.
+    One measured subject gives the analysis its uplift and sigma. The ``net`` combination of several measured
+    subjects gives the uplift of their energy on the upgrade, leaving out any whose energy is unknown,
+    and no sigma. Methods that support ``inverse_variance`` use :func:`combine_subjects` for that
+    combination; others give the net result with a warning. A subject not measured is a row of NaN
+    and a high warning beginning :data:`NOT_MEASURED`. No AEP uplift is given; asking for one is a
+    medium warning when ``warn_no_aep``.
 
     :param placebo: the turbines of ``measurements`` measured against a placebo toggle: their rows are
         marked ``placebo`` and left out of the analysis's uplift, and one not measured is a medium warning
     :param warn_no_aep: warn when the analysis asks for an AEP uplift; see :func:`first_asking_aep`
+    :param supports_inverse_variance: use ``inverse_variance`` when requested for a group of subjects
     """
     found: list[AnalysisWarning] = list(warnings)
     rows: list[dict[str, object]] = []
@@ -400,20 +411,24 @@ def group_output(
             )
     per_turbine = pd.DataFrame(rows, columns=list(PER_TURBINE_COLUMNS))
     uplift, sigma = np.nan, np.nan
-    if len(measured) == 1:
+    if not measured:
+        message = f"{name} measured none of the subjects {[t for t in measurements if t not in placebo]}"
+        found.append(AnalysisWarning(severity="high", step=MEASURE_STEP, turbine="all", message=message))
+    elif len(measured) == 1:
         (only,) = measured.values()
         uplift = float(only.p50_overall)
         sigma = np.nan if only.sigma_overall is None else float(only.sigma_overall)
-    elif len(measured) > 1:
+    elif supports_inverse_variance and analysis.combination == INVERSE_VARIANCE:
+        uplift, sigma = _inverse_variance_campaign(
+            AnalysisOutput(analysis=analysis, per_turbine=per_turbine), name=name, warnings=found
+        )
+    else:
         uplift = farm_uplift(weights).uplift if weights else np.nan
         message = f"{name} gives no sigma for a group of subjects; each subject's sigma is in per_turbine"
         found.append(AnalysisWarning(severity="low", step=COMBINE_STEP, turbine="all", message=message))
         if analysis.combination != NET:
             message = f"{name} gives a group's net uplift; it cannot combine by {analysis.combination!r}"
             found.append(AnalysisWarning(severity="medium", step=COMBINE_STEP, turbine="all", message=message))
-    else:
-        message = f"{name} measured none of the subjects {[t for t in measurements if t not in placebo]}"
-        found.append(AnalysisWarning(severity="high", step=MEASURE_STEP, turbine="all", message=message))
     if warn_no_aep and AEP in analysis.report:
         message = f"{name} gives no AEP uplift in any analysis: it has no long-term step"
         found.append(AnalysisWarning(severity="medium", step=COMBINE_STEP, turbine="all", message=message))
@@ -433,6 +448,22 @@ def group_output(
         uncertainty_diagnostics=_stacked({k: m.uncertainty_diagnostics for k, m in every.items()}),
         warnings=(*found, *(w for m in every.values() for w in m.warnings)),
     )
+
+
+def _inverse_variance_campaign(
+    output: AnalysisOutput, *, name: str, warnings: list[AnalysisWarning]
+) -> tuple[float, float]:
+    """Return the requested campaign combination, warning if a subject cannot contribute."""
+    if CAMPAIGN not in output.analysis.report:
+        return np.nan, np.nan
+    combined = combine_subjects(output, combination=INVERSE_VARIANCE)
+    if not np.isfinite(combined.campaign_uplift):
+        message = (
+            f"{name} gives no combined campaign uplift by inverse variance: each subject needs a finite campaign "
+            "uplift and a finite, positive sigma"
+        )
+        warnings.append(AnalysisWarning(severity="medium", step=COMBINE_STEP, turbine="all", message=message))
+    return combined.campaign_uplift, combined.campaign_sigma
 
 
 def _stacked(frames: Mapping[str, pd.DataFrame | None], *, key: str = "turbine") -> pd.DataFrame | None:

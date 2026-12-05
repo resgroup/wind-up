@@ -10,14 +10,14 @@ import pandas as pd
 import pytest
 
 from tests.wind_up.record_states import generic_states
-from wind_up.analysis import CAMPAIGN, PER_TURBINE_COLUMNS, AnalysisSpec
+from wind_up.analysis import AEP, CAMPAIGN, NET, PER_TURBINE_COLUMNS, AnalysisSpec
 from wind_up.analysis_period import PlanSettings
 from wind_up.change import Change
 from wind_up.facts import WindFarmFacts
 from wind_up.labels import Label
 from wind_up.method import MethodConfigurationError
 from wind_up.methods.toggle_energy_ratio import ToggleEnergyRatioMethod
-from wind_up.subject import SubjectMeasurement, SubjectRecords
+from wind_up.subject import COMBINE_STEP, MEASURE_STEP, SubjectMeasurement, SubjectRecords
 from wind_up.toggle import build_toggle_df
 
 if TYPE_CHECKING:
@@ -155,7 +155,7 @@ def test_a_period_restricts_the_records_compared() -> None:
 def test_a_group_is_weighted_by_the_energy_with_the_upgrade_on_and_has_no_group_sigma() -> None:
     scada = _second_subject(_noisy_toggle_case()[0])
     facts = _facts(scada, subjects=("T1", "T2"))
-    (out,) = _new(facts, AnalysisSpec(name="both", changes="control", references=["R1", "R2"]))
+    (out,) = _new(facts, AnalysisSpec(name="both", changes="control", references=["R1", "R2"], combination=NET))
     rows = out.per_turbine.set_index("turbine")
     assert list(rows.index) == ["T1", "T2"]
     assert rows.loc["T1", "campaign_uplift"] == _old(scada, references=["R1", "R2"]).p50_overall
@@ -167,6 +167,76 @@ def test_a_group_is_weighted_by_the_energy_with_the_upgrade_on_and_has_no_group_
     assert set(out.labeled_rows["turbine"]) == {"T1", "T2"}
     assert set(out.selection_accounting["turbine"]) == {"T1", "T2"}
     assert out.uncertainty_diagnostics.columns[0] == "turbine"
+
+
+def test_a_group_defaults_to_inverse_variance_without_weighting_placebos() -> None:
+    scada, schedule = _noisy_toggle_case()
+    other, _ = _noisy_toggle_case(uplift=0.12, noise_frac=0.10)
+    t2 = other.loc[other[_TURBINE_COL] == "T1"].assign(**{_TURBINE_COL: "T2"})
+    facts = _facts(pd.concat([scada, t2]).sort_index(kind="stable"), subjects=("T1", "T2"))
+    analysis = AnalysisSpec(name="both", changes="control", placebo_timing={"R1": schedule}, report=CAMPAIGN)
+    (out,) = _new(facts, analysis)
+    rows = out.per_turbine.set_index("turbine")
+    subjects = rows.loc[["T1", "T2"]]
+    uplifts = subjects["campaign_uplift"].to_numpy()
+    sigmas = subjects["campaign_sigma"].to_numpy()
+    assert uplifts[0] != pytest.approx(uplifts[1])
+    assert sigmas[0] != pytest.approx(sigmas[1])
+    weights = 1 / sigmas**2
+    weighted_sigmas = weights * sigmas / weights.sum()
+    assert out.campaign_uplift == pytest.approx(np.average(uplifts, weights=weights))
+    assert out.campaign_sigma == pytest.approx((np.linalg.norm(weighted_sigmas) + weighted_sigmas.sum()) / 2)
+    assert rows.loc["R1", "placebo"]
+    assert not any(w.step == COMBINE_STEP for w in out.warnings)
+
+
+def test_a_group_with_one_measured_subject_keeps_its_campaign_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    scada = _second_subject(_noisy_toggle_case()[0])
+    facts = _facts(scada, subjects=("T1", "T2"))
+    estimate_one = ToggleEnergyRatioMethod._estimate_one  # noqa: SLF001
+
+    def estimate_with_failure(method: ToggleEnergyRatioMethod, mi: SubjectRecords) -> SubjectMeasurement:
+        if mi.subject == "T2":
+            msg = "T2 references would need too many subset estimates"
+            raise ValueError(msg)
+        return estimate_one(method, mi)
+
+    monkeypatch.setattr(ToggleEnergyRatioMethod, "_estimate_one", estimate_with_failure)
+    (campaign,) = _new(facts, AnalysisSpec(name="campaign", changes="control", report=CAMPAIGN))
+    rows = campaign.per_turbine.set_index("turbine")
+
+    assert rows.loc["T1", "campaign_sigma"] > 0
+    assert rows.loc["T2"].drop(labels=["placebo", "placebo_for"]).isna().all()
+    assert any(
+        w.severity == "high" and w.step == MEASURE_STEP and w.turbine == "T2" and "subset estimates" in w.message
+        for w in campaign.warnings
+    )
+    assert campaign.campaign_uplift == rows.loc["T1", "campaign_uplift"]
+    assert campaign.campaign_sigma == rows.loc["T1", "campaign_sigma"]
+    assert not any(w.step == COMBINE_STEP for w in campaign.warnings)
+
+
+def test_a_group_without_every_subjects_sigma_has_no_inverse_variance_headline() -> None:
+    scada, schedule = _noisy_toggle_case()
+    scada = _second_subject(scada)
+    index = pd.DatetimeIndex(scada.index.unique()).sort_values()
+    timing = build_toggle_df(index, schedule)
+    baseline = timing.index[timing["toggle_off"]]
+    scada.loc[(scada[_TURBINE_COL] == "T2") & scada.index.isin(baseline), _POWER] = np.nan
+    facts = _facts(scada, subjects=("T1", "T2"))
+    campaign, aep = _new(
+        facts,
+        AnalysisSpec(name="campaign", changes="control", report=CAMPAIGN),
+        AnalysisSpec(name="aep", changes="control", report=AEP),
+    )
+    rows = campaign.per_turbine.set_index("turbine")
+    assert rows.loc["T1", "campaign_sigma"] > 0
+    assert rows.loc["T2", "actual_energy"] > 0
+    assert math.isnan(rows.loc["T2", "campaign_sigma"])
+    assert math.isnan(campaign.campaign_uplift)
+    assert math.isnan(campaign.campaign_sigma)
+    assert any(w.severity == "medium" and "positive sigma" in w.message for w in campaign.warnings)
+    assert not any("positive sigma" in w.message for w in aep.warnings)
 
 
 def test_each_analysis_is_answered_in_order() -> None:

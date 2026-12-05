@@ -302,6 +302,12 @@ variance. It suits one modification on turbines that do not interact. `"net"` is
 subjects' energy together. It suits turbines that interact, such as a wake-steering pair, where one
 turbine gives up energy for another to gain more.
 
+For a toggle energy ratio analysis with only one measured subject, its campaign uplift and sigma
+are reported along with warnings for any subjects that could not be measured. With two or more
+measured subjects, `inverse_variance` requires a finite uplift and a finite, positive sigma from
+every subject. An explicit `net` reports the group's energy-weighted uplift, with a sigma range
+available from `combine_subjects`.
+
 **Placebo toggles.** `placebo_timing` maps a turbine to a `ToggleSchedule` or toggle frame it
 never applied. The turbine must be one of the analysis's turbine references and must not be
 affected by the modification. It is measured as a subject against that timing, with the analysis's other
