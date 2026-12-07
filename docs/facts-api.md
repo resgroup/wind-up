@@ -83,6 +83,8 @@ Useful members:
 | `change(name)`, `modification(name)` | The change of that name; `modification` raises unless it is a modification |
 | `modifications` | The modifications, in declaration order |
 | `timeline(turbine)` | Every change's entries on the turbine, by start: `(change, kind, start, end, state)` |
+| `timeline_table()`, `write_timeline(out_dir)` | Every turbine's timeline as one table, and that table written to `timeline.csv` |
+| `validity_table()`, `write_validity(out_dir)` | Every operating state's and label's validity for northing and uplift, and a state's waking state; written to `validity.csv` |
 | `measured(analysis)` | The modification an analysis measures |
 | `plan(analysis)` | Each subject's span and power references ([below](#planning-an-analysis)) |
 | `subjects_of(analysis)`, `references_of(analysis)` | The turbines an analysis measures and its candidate references, with the defaults resolved |
@@ -125,6 +127,28 @@ What happened to some turbines over some time. A change is one of three kinds:
 There is no permanent or temporary modification: any can be rolled back or superseded, and a toggle
 trial that becomes a rollout is one modification with two phases. A short test is a modification
 when it is to be measured, otherwise an operating condition.
+
+### What to declare
+
+The changes describe what the records cannot show; they are not a copy of the site's event log.
+
+- **Declare** every modification; every operating condition in which the turbine looks normal in its
+  data but is not (a controller test, a parameter trial, a curtailment that reads as ordinary
+  operation); and every period whose data is wrong.
+- **Leave to the operating-state labels** what they see in the records: stops and outages the
+  availability column records, and a parked rotor once its pitch is declared. The labels already
+  mark those records, so a declaration adds nothing, and a window wider than the event withholds
+  records that were valid. An operating condition never shapes a plan's span
+  ([below](#planning-an-analysis)); it only removes records.
+
+Describing a new wind farm is iterative. Build the facts, look at `facts.record_labels()` and the
+operating-state plots (`wind_up.diagnostics.operating_states.write_operating_state_plots`), and find
+records whose state is wrong; a rotor idling in generating wind while its availability counter
+reads available is a common one. Fix each by improving the labelling (the `availability` column,
+`OperatingStateConfig`'s site states and parked pitch) where the records hold the evidence, or by
+declaring a change where they do not. Repeat until every abnormal period is described well
+enough for each analysis step to use the right records. Event logs are a guide to where to look,
+not a source of exact windows: their dates are often a day or more out.
 
 | Field | Kinds | Meaning |
 |---|---|---|
@@ -260,7 +284,7 @@ There are six ways, and they differ in what they say about the data.
 |---|---|---|
 | A data issue withholding `"all"` | The data is wrong | The records read as missing: not valid for any use, and their waking state is missing too |
 | A data issue withholding some uses | The data is wrong for these uses | Not valid for those uses; the operating state and waking state are kept |
-| An operating condition | The data is right and the turbine was in this state | The records take the state and its validity. A missing record stays missing |
+| An operating condition | The data is right, the turbine was in this state, and the labels cannot see it | The records take the state and its validity. A missing record stays missing |
 | `Label.withholds` | These records are real but not fit for this use | Not valid for the use on every turbine holding the label, in every analysis; the waking state is kept |
 | `AnalysisSpec.include_labels`, `exclude_labels` | This question is about these records | Selects the subjects' records of that one analysis; references keep theirs |
 | `AnalysisSpec.period` | This question is about this time | No record outside `[start, end)` is compared; earlier records stay available as history |
@@ -316,6 +340,14 @@ analysis; `combine_placebos` gives the placebo turbines' uplift together.
 and returns a `Plans`: `plans` (subject to `AnalysisPlan`), `unplanned` (subject to the reason) and
 `warnings`.
 
+To inspect how an analysis is set up, read three files. `facts.write_timeline(out_dir)` writes
+`timeline.csv`, every turbine's changes as wind-up resolved them. `facts.write_validity(out_dir)`
+writes `validity.csv`, what each operating state and label in the timeline withholds: whether its
+records are valid for northing and for uplift, and a state's waking state. `plans.write(out_dir)` writes
+`plans.csv`, a row per subject with its before and after periods, the valid days in each and its
+power references, or the reason it is unplanned. A method given an `out_dir` writes all three there itself,
+the plans as `<analysis name>_plans.csv`.
+
 - **Prepost.** A subject's changeover runs from its last record with every measured modification
   off to its first with all of them on, within `period`; a toggle phase counts as part of the
   changeover. A subject with no such switch, or more than one, is unplanned with a high warning
@@ -329,7 +361,7 @@ and returns a `Plans`: `plans` (subject to `AnalysisPlan`), `unplanned` (subject
 - **Candidates and eligibility.** The candidates are the analysis's turbine references, or every
   other turbine. A candidate is eligible when no modification switches it inside the span, so one
   changed before the span can serve, when it is valid for uplift over `reference_share` of the
-  span, and when it is within `max_reference_distance_d`.
+  subject's valid records in the span, and when it is within `max_reference_distance_d`.
 - **What only removes records.** Operating conditions, data issues and the analyst's labels make
   records not valid for uplift, which shortens a side without ending the span.
 

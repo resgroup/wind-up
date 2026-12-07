@@ -378,8 +378,8 @@ after periods.
 The periods are chosen so that enough nearby turbines stay eligible as references (step 8), from the
 campaign timeline and the labels alone: the works windows of every turbine and the records each one is
 valid for uplift over (step 2), never anything measured. A period's length is the test turbine's time
-valid for uplift in it, and a power reference must be valid for uplift over at least 50 % of the span by
-default. Longer periods are preferred, each up to a cap (24 months before
+valid for uplift in it, and a power reference must be valid for uplift over at least 50 % of the test turbine's
+valid records in the span by default. Longer periods are preferred, each up to a cap (24 months before
 and 12 months after by default), but neither period may include a known change to the test turbine
 (step 1), and a period is shortened where that keeps enough good references unchanged: a span that
 ends at a neighbour's upgrade and keeps four unchanged references nearby beats a longer one that leaves

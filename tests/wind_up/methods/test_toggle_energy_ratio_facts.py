@@ -21,6 +21,8 @@ from wind_up.subject import SubjectMeasurement, SubjectRecords
 from wind_up.toggle import build_toggle_df
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from wind_up.schema import ColumnSchema
 
 from .test_toggle_energy_ratio import _COLUMNS, _CYCLE, _DATUM, _RATED_KW, _TURBINE_COL, _noisy_toggle_case
@@ -113,6 +115,15 @@ def test_one_subject_reads_what_the_method_input_reads() -> None:
     assert row["hours_on"] == pytest.approx((used["segment"] == "upgraded").sum() / 6)
     assert row["hours_off"] == pytest.approx((used["segment"] == "baseline").sum() / 6)
     assert math.isnan(out.aep_uplift)
+
+
+def test_an_out_dir_gets_the_timeline_and_the_analysis_plans(tmp_path: Path) -> None:
+    scada, _ = _noisy_toggle_case()
+    analysis = AnalysisSpec(name="control", changes="control")
+    ToggleEnergyRatioMethod(out_dir=tmp_path).estimate(_facts(scada), [analysis])
+    assert list(pd.read_csv(tmp_path / "timeline.csv")["turbine"]) == ["T1"]
+    assert list(pd.read_csv(tmp_path / "control_plans.csv")["turbine"]) == ["T1"]
+    assert "normal operation" in set(pd.read_csv(tmp_path / "validity.csv")["name"])
 
 
 def test_the_named_references_are_the_ones_used() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -33,6 +34,7 @@ from wind_up.operating_state import (
     STATE_COLUMNS,
     VALID_NORTHING_COL,
     VALID_UPLIFT_COL,
+    WAKING,
     WAKING_STATE_COL,
     OperatingStateConfig,
     StateValidity,
@@ -60,6 +62,9 @@ from .facts_fixtures import (
     toggle_frame,
     turbine_table,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 INDEX = pd.date_range(START, periods=36, freq=TIMEBASE, tz="UTC")
 MINUTES = pd.Timedelta(minutes=1)
@@ -314,6 +319,35 @@ def test_a_turbines_timeline_holds_every_change_in_date_order() -> None:
     assert [e.change for e in made.timeline("T2")] == ["ice", "bad data"]
     with pytest.raises(KeyError, match="T9"):
         made.timeline("T9")
+
+
+def test_the_timeline_table_holds_every_turbines_entries_and_is_written_as_a_csv(tmp_path: Path) -> None:
+    iced = condition(name="ice", turbines=["T2"], timing=(at(0), at(1)), state=FULL_DOWNTIME)
+    made = facts(changes=[permanent(), iced])
+    table = made.timeline_table()
+    assert list(table.columns) == ["turbine", "change", "kind", "start", "end", "state"]
+    assert list(zip(table["turbine"], table["change"], strict=True)) == [("T1", "blades"), ("T2", "ice")]
+    path = made.write_timeline(tmp_path / "out")
+    assert path == tmp_path / "out" / "timeline.csv"
+    assert list(pd.read_csv(path)["state"]) == ["on", FULL_DOWNTIME]
+
+
+def test_the_validity_table_holds_every_state_and_label_and_is_written_as_a_csv(tmp_path: Path) -> None:
+    states = OperatingStateConfig(
+        site_state_column="site_state",
+        site_states={"test": StateValidity(northing=True, waking=WAKING, uplift=False)},
+    )
+    frame = records().assign(site_state=None, noisy=False)
+    made = facts(frame, operating_states=states, labels=[Label(name="noise", column="noisy", withholds="uplift")])
+    table = made.validity_table().set_index("name")
+    assert list(table.index) == [MISSING, FULL_DOWNTIME, PARTIAL_DOWNTIME, NORMAL_OPERATION, "test", "noise"]
+    assert list(table.loc["test"]) == ["site state", True, WAKING, False]
+    assert list(table.loc["noise", ["kind", "northing", "uplift"]]) == ["label", True, False]
+    assert pd.isna(table.loc["noise", "waking"])
+    assert table.loc[NORMAL_OPERATION, "kind"] == "generic state"
+    path = made.write_validity(tmp_path / "out")
+    assert path == tmp_path / "out" / "validity.csv"
+    assert list(pd.read_csv(path)["name"]) == list(table.index)
 
 
 def test_facts_with_an_availability_counter_raise_no_warning() -> None:

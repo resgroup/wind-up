@@ -9,6 +9,7 @@ modification of the subject bounds its span, and ``AnalysisSpec.period`` bounds 
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -29,6 +30,24 @@ if TYPE_CHECKING:
 # The step of the method that plans each subject's periods, for the warnings register.
 PLAN_STEP = 7
 
+PLANS_CSV = "plans.csv"
+PLANS_COLUMNS = (
+    "turbine",
+    "planned",
+    "pre_start",
+    "pre_end",
+    "post_start",
+    "post_end",
+    "pre_days",
+    "post_days",
+    "power_references",
+    "reserves",
+    "forced",
+    "declared",
+    "pool_rule_met",
+    "reason",
+)
+
 
 @dataclass(frozen=True)
 class Plans:
@@ -43,6 +62,57 @@ class Plans:
     plans: dict[str, AnalysisPlan] = field(default_factory=dict)
     unplanned: dict[str, str] = field(default_factory=dict)
     warnings: tuple[AnalysisWarning, ...] = ()
+
+    def table(self) -> pd.DataFrame:
+        """One row per subject, the planned ones first, with :data:`PLANS_COLUMNS`.
+
+        ``pre_start`` and ``pre_end`` are empty for a subject with no before period, as in a toggle.
+        Turbine lists are joined by ``;``. ``reason`` is why the pool rule does not hold, or why the
+        subject could not be planned.
+        """
+        day = pd.Timedelta(days=1)
+        rows: list[dict[str, object]] = [
+            {
+                "turbine": subject,
+                "planned": True,
+                "pre_start": plan.before[0] if plan.before[0] < plan.before[1] else pd.NaT,
+                "pre_end": plan.before[1] if plan.before[0] < plan.before[1] else pd.NaT,
+                "post_start": plan.after[0],
+                "post_end": plan.after[1],
+                "pre_days": round(plan.pre / day, 2),
+                "post_days": round(plan.post / day, 2),
+                "power_references": ";".join(plan.power_references),
+                "reserves": ";".join(plan.reserves),
+                "forced": ";".join(plan.forced),
+                "declared": plan.declared,
+                "pool_rule_met": plan.pool_rule_met,
+                "reason": plan.pool_rule_reason,
+            }
+            for subject, plan in self.plans.items()
+        ]
+        rows += [{"turbine": subject, "planned": False, "reason": reason} for subject, reason in self.unplanned.items()]
+        return pd.DataFrame(rows, columns=list(PLANS_COLUMNS))
+
+    def write(self, out_dir: str | Path, *, analysis: str | None = None) -> Path:
+        """Write :meth:`table` to ``out_dir`` and return its path.
+
+        :param analysis: the analysis's name, which prefixes :data:`PLANS_CSV` when given
+        """
+        path = Path(out_dir) / (PLANS_CSV if analysis is None else f"{analysis}_{PLANS_CSV}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.table().to_csv(path, index=False)
+        return path
+
+
+def write_for_inspection(
+    facts: WindFarmFacts, plans: Plans, *, analysis: AnalysisSpec, out_dir: str | Path | None
+) -> None:
+    """Write the facts' timeline and validity table and ``analysis``'s plans to ``out_dir``; nothing when ``None``."""
+    if out_dir is None:
+        return
+    facts.write_timeline(out_dir)
+    facts.write_validity(out_dir)
+    plans.write(out_dir, analysis=analysis.name)
 
 
 def mode_of(facts: WindFarmFacts, analysis: AnalysisSpec) -> str:

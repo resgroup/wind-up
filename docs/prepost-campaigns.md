@@ -43,7 +43,7 @@ with a warning, where it reaches beyond the SCADA record), and otherwise the spa
 Each upgraded turbine gets its own span and its own reference set, because a staggered rollout
 means every turbine's usable window is different. The span and the power references are chosen
 together from the works windows and the records each turbine is valid for uplift over, never from anything
-measured: a candidate is eligible when it is valid for uplift over at least 50 % of the span and has no works
+measured: a candidate is eligible when it is valid for uplift over at least 50 % of the test turbine's valid records in the span and has no works
 inside it, and the span
 is the one that keeps the nearest candidates eligible with the longest sides. A turbine no viable
 span can be found for is reported under `unplanned` and left out of the farm headline. The rules,

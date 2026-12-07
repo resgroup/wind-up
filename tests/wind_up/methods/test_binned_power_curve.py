@@ -733,6 +733,15 @@ class TestAnsweringAnalyses:
         BinnedPowerCurveMethod(options=OPTIONS, turbine_type=TURBINE_TYPE).estimate(ff.facts(), [_analysis()])
         assert pipeline.calls[0]["cfg"].out_dir.exists()
 
+    def test_an_out_dir_gets_the_timeline_and_the_analysis_plans(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _Pipeline(monkeypatch)
+        analysis = _analysis()
+        _method(tmp_path).estimate(ff.facts(), [analysis])
+        assert not pd.read_csv(tmp_path / "timeline.csv").empty
+        assert not pd.read_csv(tmp_path / f"{analysis.name}_plans.csv").empty
+
 
 def test_a_configuration_error_in_a_run_fails_the_call(tmp_path: Path) -> None:
     method = _method(tmp_path, options={**OPTIONS, "years_offset_for_pre_period": 1})

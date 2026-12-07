@@ -109,10 +109,13 @@ operating_state_overrides:       # optional; end exclusive; the data is right, t
   generic state (`missing`, `full downtime`, `partial downtime`, `normal operation`) or a label declared
   under `operating_state.site_states`, with its northing, waking and uplift validity. A record the labels
   give as missing stays missing. Two overrides of one turbine may not overlap; an exclusion may overlap an
-  override, and wins.
+  override, and wins. A stop or outage the availability counter records needs no override: the labels
+  see it, and an override window wider than the stop only withholds records that were valid. Getting the labels
+  right is iterative: run, read the operating-state plots, and improve the labelling or add an
+  override or exclusion where the data cannot show the state ([what to declare](facts-api.md#what-to-declare)).
 - **The span.** For each upgraded turbine wind-up picks the start and end of its analysis, and its
-  **power references**: the best-ranked 4 turbines valid for uplift over at least 50 % of the span and
-  with no works inside it, within 20 rotor diameters. Turbines are ranked by distance, except that one the test turbine is
+  **power references**: the best-ranked 4 turbines valid for uplift over at least 50 % of the test turbine's valid records
+  in the span and with no works inside it, within 20 rotor diameters. Turbines are ranked by distance, except that one the test turbine is
   upwind of for more than 20 % of the site's wind, within the wake reach, ranks behind every one it
   is not. A turbine changed entirely before or after the span is fine. A
   chosen span gives both sides at least 3 months of the test turbine's time valid for uplift and has at least 3 power

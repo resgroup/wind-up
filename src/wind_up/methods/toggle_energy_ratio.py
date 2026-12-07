@@ -91,7 +91,7 @@ from wind_up.labels import OFF, ON
 from wind_up.layout import ROTOR_DIAMETER_COL
 from wind_up.method import MethodConfigurationError
 from wind_up.operating_state import VALID_UPLIFT_COL
-from wind_up.planning import mode_of
+from wind_up.planning import mode_of, write_for_inspection
 from wind_up.subject import (
     BASELINE,
     UPGRADED,
@@ -479,6 +479,7 @@ class ToggleEnergyRatioMethod:
         """
         modification = facts.measured(analysis)
         planned = facts.plan(analysis, record_labels=labels)
+        write_for_inspection(facts, planned, analysis=analysis, out_dir=self.out_dir)
         sides = facts.comparison_sides(replace(analysis, include_labels=(), exclude_labels=()), record_labels=labels)
         stated_side = np.isin(sides.to_numpy(), [ON, OFF])
         turbine_col = facts.columns.turbine

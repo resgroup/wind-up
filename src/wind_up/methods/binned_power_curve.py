@@ -48,7 +48,7 @@ from wind_up.change import DATA_ISSUE, OPERATING_CONDITION
 from wind_up.labels import NORTHING, OFF, ON, UPLIFT
 from wind_up.layout import LATITUDE_COL, LONGITUDE_COL, NAME_COL, ROTOR_DIAMETER_COL
 from wind_up.method import MethodConfigurationError
-from wind_up.planning import mode_of
+from wind_up.planning import mode_of, write_for_inspection
 from wind_up.subject import NOT_MEASURED, PLACEBO_NOT_MEASURED
 from wind_up.toggle import ToggleSchedule, build_toggle_df
 from wind_up_v0.combine_results import _calculate_total_uplift_of_turbine_group, combine_results
@@ -253,6 +253,7 @@ class BinnedPowerCurveMethod:
         row of NaN with a medium warning. A subject that cannot be planned is a row of NaN.
         """
         planned = facts.plan(analysis, record_labels=record_labels)
+        write_for_inspection(facts, planned, analysis=analysis, out_dir=self.out_dir)
         subjects = facts.subjects_of(analysis)
         groups = _groups(planned.plans, subjects=subjects)
         toggle = mode_of(facts, analysis) == TOGGLE
