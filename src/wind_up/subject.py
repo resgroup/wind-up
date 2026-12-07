@@ -193,8 +193,6 @@ class SubjectMeasurement:
     :param resamples: the resampled uplifts behind the sigmas, when the method was asked to keep them:
         a row per draw, a column per ``(condition, condition_bin)``. An analysis output does not carry
         them, so :func:`measurement_of` returns a measurement without them
-    :param permuted_resamples: the same from the method's bootstrap with the on and off labels
-        shuffled; its draws pair with those of ``resamples``
     :param cycle_swapped_resamples: the estimate recomputed with the on and off labels swapped in random
         toggle cycles, a row per draw; the cycles swapped in a draw are the same for every measurement of
         the same campaign and seed
@@ -210,7 +208,6 @@ class SubjectMeasurement:
     selection_accounting: pd.DataFrame | None = None
     warnings: tuple[AnalysisWarning, ...] = ()
     resamples: pd.DataFrame | None = None
-    permuted_resamples: pd.DataFrame | None = None
     cycle_swapped_resamples: pd.DataFrame | None = None
 
 

@@ -446,7 +446,11 @@ def cycle_swapped_uplift(
     Each draw takes every toggle cycle of the campaign and, with probability one half, calls its on records
     off and its off records on. The records, their bins and the order of the states inside a cycle stay as they
     are, so a draw is the estimate the same campaign would have given had its cycles been labelled the other
-    way round at random: scattered about zero whatever the real uplift is.
+    way round at random: centred on zero whatever the real uplift is. The spread is not free of the real
+    uplift: a swapped cycle carries its on/off difference with the sign turned, real uplift included, so the
+    variance of the draws is the no-effect one times about ``1 + uplift² / s²``, with ``s`` the scatter of
+    one cycle's on/off difference. A test against these draws is therefore a little conservative, and
+    noticeably so only when the uplift is not small beside ``s``.
 
     All array arguments are parallel over the used records. Whether a cycle is swapped in a draw depends only
     on the cycle's own number, the draw and ``seed``, so two estimates over different records of one campaign,
