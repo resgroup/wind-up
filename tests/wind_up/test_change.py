@@ -603,6 +603,14 @@ def test_a_spell_in_neither_state_between_two_states_is_the_changeover() -> None
     assert staged.neither_windows("T1") == []
 
 
+def test_an_installation_window_that_is_the_changeover_is_one_timeline_entry() -> None:
+    fitted = modification(installation_windows={"T1": [(at(3), at(4))]})
+    assert fitted.timeline("T1") == [
+        TimelineEntry("blades", "modification", at(3), at(4), NEITHER),
+        TimelineEntry("blades", "modification", at(4), None, ON),
+    ]
+
+
 def test_a_trailing_spell_in_neither_state_stays_open() -> None:
     broken = modification(timing=[(at(1), ON), (at(2), NEITHER)])
     ((start, end),) = broken.neither_windows("T1")

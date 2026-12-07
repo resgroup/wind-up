@@ -17,6 +17,8 @@ from wind_up.planning import mode_of
 from wind_up.toggle import ToggleSchedule
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from wind_up.change import Change
 
 from .facts_fixtures import COLS, condition, data_issue, modification, turbine_table
@@ -162,6 +164,24 @@ def test_a_subject_with_no_switch_in_the_period_is_unplanned() -> None:
     assert "does not switch 'T1' from off to on" in plans.unplanned["T1"]
 
 
+def test_the_plans_table_has_a_row_per_subject_and_says_why_one_is_unplanned(tmp_path: Path) -> None:
+    staggered = modification(turbines=["T1", "T2"], timing={"T1": day(150), "T2": day(390)})
+    plans = farm(staggered).plan(analysis(period=(None, day(380))))
+    table = plans.table().set_index("turbine")
+    plan = plans.plans["T1"]
+    assert list(table.index) == ["T1", "T2"]
+    assert table.loc["T1", "planned"]
+    assert (table.loc["T1", "pre_start"], table.loc["T1", "post_end"]) == (plan.start, plan.end)
+    assert (table.loc["T1", "pre_end"], table.loc["T1", "post_start"]) == (day(150), day(150))
+    assert table.loc["T1", "power_references"] == ";".join(plan.power_references)
+    assert not table.loc["T2", "planned"]
+    assert table.loc["T2", "reason"] == plans.unplanned["T2"]
+    assert plans.write(tmp_path) == tmp_path / "plans.csv"
+    written = pd.read_csv(plans.write(tmp_path / "new", analysis="a"))
+    assert (tmp_path / "new" / "a_plans.csv").exists()
+    assert list(written["turbine"]) == ["T1", "T2"]
+
+
 # ---- toggle plans --------------------------------------------------------------------------------
 
 SCHEDULE = ToggleSchedule(period=2 * DAY)
@@ -175,6 +195,10 @@ def test_a_toggle_plan_spans_the_toggle_phase_with_every_eligible_reference() ->
     assert (plan.start, plan.end) == (day(100), day(160))
     assert plan.power_references == ("T2", "T3", "T4", "T5", "T6")
     assert plans.warnings == ()
+    row = plans.table().iloc[0]
+    assert pd.isna(row["pre_start"])
+    assert pd.isna(row["pre_end"])
+    assert (row["post_start"], row["post_end"]) == (day(100), day(160))
 
 
 def test_a_trial_then_rollout_is_a_toggle_or_a_prepost_analysis() -> None:

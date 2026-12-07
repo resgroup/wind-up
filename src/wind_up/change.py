@@ -706,7 +706,7 @@ class Change:
                 TimelineEntry(self.name, self.kind, a, b, NEITHER)
                 for a, b in self.installation_windows.get(turbine, ())
             ]
-            return entries
+            return list(dict.fromkeys(entries))
         if self.kind == OPERATING_CONDITION:
             state = str(self.operating_state)
         else:

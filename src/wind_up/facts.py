@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -69,6 +70,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 RATED_POWER_COL = "rated_power_kw"
+TIMELINE_CSV = "timeline.csv"
+TIMELINE_COLUMNS = ("turbine", *TimelineEntry._fields)
+VALIDITY_CSV = "validity.csv"
+VALIDITY_COLUMNS = ("name", "kind", "northing", "waking", "uplift")
 HUB_HEIGHT_COL = "hub_height_m"
 REQUIRED_TURBINE_COLUMNS = (NAME_COL, LATITUDE_COL, LONGITUDE_COL, RATED_POWER_COL)
 
@@ -310,6 +315,42 @@ class WindFarmFacts:
             raise KeyError(msg)
         entries = [entry for change in self.changes for entry in change.timeline(turbine)]
         return sorted(entries, key=lambda e: (e.start is not None, e.start if e.start is not None else 0))
+
+    def timeline_table(self) -> pd.DataFrame:
+        """One row per timeline entry of every turbine, in the turbine table's order, with :data:`TIMELINE_COLUMNS`."""
+        rows = [(turbine, *entry) for turbine in self.turbine_names for entry in self.timeline(turbine)]
+        return pd.DataFrame(rows, columns=list(TIMELINE_COLUMNS))
+
+    def write_timeline(self, out_dir: str | Path) -> Path:
+        """Write :meth:`timeline_table` to ``out_dir`` as :data:`TIMELINE_CSV` and return its path."""
+        path = Path(out_dir) / TIMELINE_CSV
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.timeline_table().to_csv(path, index=False)
+        return path
+
+    def validity_table(self) -> pd.DataFrame:
+        """One row per operating state and per label, with :data:`VALIDITY_COLUMNS`.
+
+        ``northing`` and ``uplift`` say whether its records are valid for that use. ``waking`` is a
+        state's waking state; it is empty for a label, which leaves the waking state as it is.
+        """
+        site = self.operating_states.site_states
+        rows: list[tuple[object, ...]] = [
+            (name, "site state" if name in site else "generic state", v.northing, v.waking, v.uplift)
+            for name, v in self.operating_states.validity().items()
+        ]
+        rows += [
+            (label.name, "label", NORTHING not in label.withholds, None, UPLIFT not in label.withholds)
+            for label in self.labels
+        ]
+        return pd.DataFrame(rows, columns=list(VALIDITY_COLUMNS))
+
+    def write_validity(self, out_dir: str | Path) -> Path:
+        """Write :meth:`validity_table` to ``out_dir`` as :data:`VALIDITY_CSV` and return its path."""
+        path = Path(out_dir) / VALIDITY_CSV
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.validity_table().to_csv(path, index=False)
+        return path
 
     def _missing_windows(self) -> list[tuple[str | None, pd.Timestamp, pd.Timestamp]]:
         """Return the windows of the data issues whose records read as missing."""

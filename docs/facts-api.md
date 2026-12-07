@@ -83,6 +83,8 @@ Useful members:
 | `change(name)`, `modification(name)` | The change of that name; `modification` raises unless it is a modification |
 | `modifications` | The modifications, in declaration order |
 | `timeline(turbine)` | Every change's entries on the turbine, by start: `(change, kind, start, end, state)` |
+| `timeline_table()`, `write_timeline(out_dir)` | Every turbine's timeline as one table, and that table written to `timeline.csv` |
+| `validity_table()`, `write_validity(out_dir)` | Every operating state's and label's validity for northing and uplift, and a state's waking state; written to `validity.csv` |
 | `measured(analysis)` | The modification an analysis measures |
 | `plan(analysis)` | Each subject's span and power references ([below](#planning-an-analysis)) |
 | `subjects_of(analysis)`, `references_of(analysis)` | The turbines an analysis measures and its candidate references, with the defaults resolved |
@@ -337,6 +339,14 @@ analysis; `combine_placebos` gives the placebo turbines' uplift together.
 `facts.plan(analysis)` gives each subject its span and power references from the change timelines,
 and returns a `Plans`: `plans` (subject to `AnalysisPlan`), `unplanned` (subject to the reason) and
 `warnings`.
+
+To inspect how an analysis is set up, read three files. `facts.write_timeline(out_dir)` writes
+`timeline.csv`, every turbine's changes as wind-up resolved them. `facts.write_validity(out_dir)`
+writes `validity.csv`, what each operating state and label in the timeline withholds: whether its
+records are valid for northing and for uplift, and a state's waking state. `plans.write(out_dir)` writes
+`plans.csv`, a row per subject with its before and after periods, the valid days in each and its
+power references, or the reason it is unplanned. A method given an `out_dir` writes all three there itself,
+the plans as `<analysis name>_plans.csv`.
 
 - **Prepost.** A subject's changeover runs from its last record with every measured modification
   off to its first with all of them on, within `period`; a toggle phase counts as part of the
