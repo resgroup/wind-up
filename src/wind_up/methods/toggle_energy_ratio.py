@@ -774,7 +774,6 @@ class ToggleEnergyRatioMethod:
         if self.keep_resamples and with_actual and ids is not None and np.isfinite(uplift):
             cycle_swapped = self._cycle_swapped(
                 ids,
-                campaign=campaign,
                 used=used,
                 test_pw=test_pw,
                 ref_total=ref_total,
@@ -819,7 +818,6 @@ class ToggleEnergyRatioMethod:
         self,
         ids: npt.NDArray[np.int64],
         *,
-        campaign: npt.NDArray[np.bool_],
         used: npt.NDArray[np.bool_],
         test_pw: npt.NDArray[np.float64],
         ref_total: npt.NDArray[np.float64],
@@ -828,7 +826,6 @@ class ToggleEnergyRatioMethod:
         membership: dict[str, npt.NDArray[np.bool_]],
     ) -> dict[str, npt.NDArray[np.float64]]:
         """Per cell, the uplift of the used records with the labels of random campaign cycles swapped."""
-        first, last = int(ids[campaign].min()), int(ids[campaign].max())
         used_idx = np.flatnonzero(used)
         return cycle_swapped_uplift(
             test_power=test_pw[used_idx],
@@ -836,9 +833,7 @@ class ToggleEnergyRatioMethod:
             upgraded=upgraded[used_idx],
             baseline=baseline[used_idx],
             cell_membership=membership,
-            # a used record outside the campaign's cycles is in neither state, so its cycle does not matter
-            cycle=np.clip(ids[used_idx] - first, 0, last - first),
-            n_cycles=last - first + 1,
+            cycle=ids[used_idx],
             n_resamples=self.n_resamples,
             seed=self.bootstrap_seed,
         )
@@ -1618,7 +1613,7 @@ def _combine(
         resamples=_blended_resamples(blended_cells, _draws_of(a.boot), _draws_of(b.boot)),
         permuted_resamples=_blended_resamples(blended_cells, _draws_of(a.decision_boot), _draws_of(b.decision_boot)),
         cycle_swapped=None
-        if a.cycle_swapped is None or b.cycle_swapped is None
+        if a.cycle_swapped is None and b.cycle_swapped is None
         else _blended_resamples(blended_cells, a.cycle_swapped, b.cycle_swapped),
     )
 

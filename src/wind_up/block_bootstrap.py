@@ -438,7 +438,6 @@ def cycle_swapped_uplift(
     baseline: npt.NDArray[np.bool_],
     cell_membership: Mapping[str, npt.NDArray[np.bool_]],
     cycle: npt.NDArray[np.int64],
-    n_cycles: int,
     n_resamples: int,
     seed: int,
 ) -> dict[str, npt.NDArray[np.float64]]:
@@ -449,19 +448,20 @@ def cycle_swapped_uplift(
     are, so a draw is the estimate the same campaign would have given had its cycles been labelled the other
     way round at random: scattered about zero whatever the real uplift is.
 
-    All array arguments are parallel over the used records. The swaps are drawn per cycle of the campaign,
-    not per used record, so two estimates over different records of one campaign, given the same ``seed``
-    and ``n_cycles``, swap the same cycles in the same draw.
+    All array arguments are parallel over the used records. Whether a cycle is swapped in a draw depends only
+    on the cycle's own number, the draw and ``seed``, so two estimates over different records of one campaign,
+    whichever cycles each holds, swap a cycle they share in the same draws.
 
-    :param cycle: each used record's toggle cycle, counted from the campaign's first cycle (``0 .. n_cycles - 1``)
-    :param n_cycles: the campaign's number of toggle cycles, whether or not a used record falls in each
+    :param cycle: each used record's toggle cycle, numbered the same way for every estimate of the campaign
     :param n_resamples: draws to make
     :param seed: RNG seed, so the draws are reproducible and shared between estimates
     :return: per cell, the uplift of each draw (NaN where a draw was degenerate, as for the bootstrap)
     """
     names = list(cell_membership)
-    if len(test_power) == 0 or n_cycles <= 0 or n_resamples <= 0:
+    if len(test_power) == 0 or n_resamples <= 0:
         return {name: np.full(max(n_resamples, 0), np.nan) for name in names}
+    cycles, index = np.unique(cycle, return_inverse=True)
+    n_cycles = len(cycles)
     # Per (cycle, cell): the four sums of the estimate, as labelled.
     per_cycle = np.zeros((n_cycles, len(names), _N_QUANTITIES))
     for i, name in enumerate(names):
@@ -469,16 +469,15 @@ def cycle_swapped_uplift(
         for k, (segment, values) in enumerate(
             ((upgraded, test_power), (upgraded, ref_total), (baseline, test_power), (baseline, ref_total))
         ):
-            per_cycle[:, i, k] = np.bincount(cycle, weights=np.where(member & segment, values, 0.0), minlength=n_cycles)
+            per_cycle[:, i, k] = np.bincount(index, weights=np.where(member & segment, values, 0.0), minlength=n_cycles)
     as_labelled = per_cycle.sum(axis=0)
     # Swapping a cycle moves its on sums to off and its off sums to on.
     change = (per_cycle[..., [2, 3, 0, 1]] - per_cycle).reshape(n_cycles, -1)
-    rng = np.random.default_rng(seed)
-    totals = np.zeros((n_resamples, len(names), _N_QUANTITIES))
-    for lo in range(0, n_resamples, _RESAMPLE_CHUNK):
-        hi = min(lo + _RESAMPLE_CHUNK, n_resamples)
-        swapped = rng.integers(0, 2, size=(hi - lo, n_cycles)).astype(float)
-        totals[lo:hi] = as_labelled + (swapped @ change).reshape(hi - lo, len(names), _N_QUANTITIES)
+    swapped = np.empty((n_resamples, n_cycles))
+    for j, number in enumerate(cycles.tolist()):
+        cycle_rng = np.random.default_rng([seed, abs(number), int(number < 0)])
+        swapped[:, j] = cycle_rng.integers(0, 2, size=n_resamples)
+    totals = as_labelled + (swapped @ change).reshape(n_resamples, len(names), _N_QUANTITIES)
     uplift = _uplift_from_totals(totals, reference_floor=_MIN_REFERENCE_FRACTION * as_labelled)
     return {name: uplift[:, i] for i, name in enumerate(names)}
 
