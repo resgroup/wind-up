@@ -1840,6 +1840,7 @@ class TestKeptResamples:
         out = _estimate(*_noisy_toggle_case())
         assert out.resamples is None
         assert out.permuted_resamples is None
+        assert out.cycle_swapped_resamples is None
 
     def test_a_column_per_cell_and_a_row_per_draw(self) -> None:
         scada, schedule = _noisy_toggle_case()
@@ -1851,7 +1852,8 @@ class TestKeptResamples:
         assert out.p50_by_condition is not None
         bins = out.p50_by_condition
         expected = [("overall", "overall"), *zip(bins["condition"], bins["condition_bin"], strict=True)]
-        for frame in (out.resamples, out.permuted_resamples):
+        assert out.cycle_swapped_resamples is not None
+        for frame in (out.resamples, out.permuted_resamples, out.cycle_swapped_resamples):
             assert list(frame.columns) == expected
             assert len(frame) == 200
             assert np.isfinite(frame.to_numpy()).all()
@@ -1870,3 +1872,22 @@ class TestKeptResamples:
         assert out.permuted_resamples is not None
         assert out.resamples[("overall", "overall")].mean() == pytest.approx(0.03, abs=0.005)
         assert abs(out.permuted_resamples[("overall", "overall")].mean()) < 0.01
+
+    def test_the_cycle_swapped_resamples_carry_no_uplift_and_scatter_as_widely_as_the_estimate(self) -> None:
+        scada, schedule = _noisy_toggle_case(uplift=0.03)
+        out = _estimate(scada, schedule, keep_resamples=True)
+        assert out.cycle_swapped_resamples is not None
+        assert out.sigma_overall is not None
+        swapped = out.cycle_swapped_resamples[("overall", "overall")]
+        assert abs(swapped.mean()) < 0.2 * out.sigma_overall
+        assert swapped.std(ddof=1) == pytest.approx(out.sigma_overall, rel=0.5)
+
+    def test_measurements_of_different_records_swap_the_same_cycles_in_each_draw(self) -> None:
+        scada, schedule = _noisy_toggle_case()
+        whole = _estimate(scada, schedule, keep_resamples=True)
+        low = _estimate(scada, schedule, keep_resamples=True, bin_power="cycle", power_band=(-200.0, 900.0))
+        assert whole.cycle_swapped_resamples is not None
+        assert low.cycle_swapped_resamples is not None
+        a = whole.cycle_swapped_resamples[("overall", "overall")]
+        b = low.cycle_swapped_resamples[("overall", "overall")]
+        assert np.corrcoef(a, b)[0, 1] > 0.3

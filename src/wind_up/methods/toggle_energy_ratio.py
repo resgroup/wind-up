@@ -37,6 +37,12 @@ the realised sigma would favour the alternative whose realised uplift came out l
 contrast noise is skewed), biasing the estimate down and under-reporting sigma. The reported uplift
 and sigma are always the actual ones; only the decisions read the permuted bootstrap.
 
+**Cycle-swapped resamples.** With ``keep_resamples`` the measurement also carries the estimate recomputed
+with the on and off labels swapped in a random half of the toggle cycles, a fresh draw of cycles each time
+(:func:`wind_up.block_bootstrap.cycle_swapped_uplift`). Unlike the permuted bootstrap, a swap keeps each
+state's run inside its cycle whole, and the cycles swapped in a draw depend only on the campaign's cycles
+and the seed, so measurements of different records of one campaign pair up draw by draw.
+
 Every uplift — the headline and each power bin — comes with a non-optional 1-sigma uncertainty from
 a circular block bootstrap (:mod:`wind_up.block_bootstrap`). It is computed after the
 uplift, from the uplift's own frozen row selection and bin assignment, and only when the uplift is
@@ -83,6 +89,7 @@ from wind_up.block_bootstrap import (
     CombinedEstimate,
     bootstrap_ratio_uplift,
     combine_estimates,
+    cycle_swapped_uplift,
 )
 from wind_up.conditions import condition_bins, energy_ratio_by_bin, label_column, validate_conditions
 from wind_up.diagnostics import DiagnosticContext, stages, write_common_diagnostics, write_run_config
@@ -184,6 +191,8 @@ class _Estimate:
     # The blend's per-cell resamples (a leg's own are in ``boot`` and ``decision_boot``).
     resamples: dict[str, npt.NDArray[np.float64]] | None = None
     permuted_resamples: dict[str, npt.NDArray[np.float64]] | None = None
+    # Per cell, the uplift with the labels of random cycles swapped; None when not asked for.
+    cycle_swapped: dict[str, npt.NDArray[np.float64]] | None = None
 
     @property
     def decision_sigma(self) -> float:
@@ -309,9 +318,9 @@ class ToggleEnergyRatioMethod:
     :param power_bin_sets: further sets of power bins to report, as bin edges in kW by set name. Each
         is reported as the condition ``power:<name>``, beside the ``power`` condition's own bins when
         that is asked for. All sets share one bootstrap, so their resamples pair up draw by draw.
-    :param keep_resamples: return the resampled uplifts of every cell, from the bootstrap and from
-        the label-permuted bootstrap, on the measurement :meth:`measure` returns. An analysis output
-        does not carry them, so :meth:`estimate` refuses the option.
+    :param keep_resamples: return the resampled uplifts of every cell, from the bootstrap, from the
+        label-permuted bootstrap and from the cycle-swapped draws, on the measurement :meth:`measure`
+        returns. An analysis output does not carry them, so :meth:`estimate` refuses the option.
     """
 
     name: str = "toggle_energy_ratio"
@@ -638,7 +647,9 @@ class ToggleEnergyRatioMethod:
             subsets=subsets,
             n_refs_available=n_refs_available,
         )
-        resamples, permuted_resamples = _resample_frames(est) if self.keep_resamples else (None, None)
+        resamples, permuted_resamples, cycle_swapped = (
+            _resample_frames(est) if self.keep_resamples else (None, None, None)
+        )
         return SubjectMeasurement(
             p50_overall=float(est.uplift),
             p50_by_condition=est.per_bin,
@@ -648,6 +659,7 @@ class ToggleEnergyRatioMethod:
             selection_accounting=est.accounting,
             resamples=resamples,
             permuted_resamples=permuted_resamples,
+            cycle_swapped_resamples=cycle_swapped,
         )
 
     def _component(
@@ -758,6 +770,18 @@ class ToggleEnergyRatioMethod:
                 rng=np.random.default_rng(self.bootstrap_seed),
             )
             decision_boot = _run_bootstrap(up_p, base_p)
+        cycle_swapped = None
+        if self.keep_resamples and with_actual and ids is not None and np.isfinite(uplift):
+            cycle_swapped = self._cycle_swapped(
+                ids,
+                campaign=campaign,
+                used=used,
+                test_pw=test_pw,
+                ref_total=ref_total,
+                upgraded=rows.upgraded,
+                baseline=baseline,
+                membership=membership,
+            )
         uplift_by_cell = {_OVERALL: uplift}
         if per_bin is not None:
             cells = [_cell_key(c, b) for c, b in zip(per_bin["condition"], per_bin["condition_bin"], strict=True)]
@@ -788,6 +812,35 @@ class ToggleEnergyRatioMethod:
             accounting=accounting,
             diagnostics=diagnostics,
             decision_boot=decision_boot,
+            cycle_swapped=cycle_swapped,
+        )
+
+    def _cycle_swapped(
+        self,
+        ids: npt.NDArray[np.int64],
+        *,
+        campaign: npt.NDArray[np.bool_],
+        used: npt.NDArray[np.bool_],
+        test_pw: npt.NDArray[np.float64],
+        ref_total: npt.NDArray[np.float64],
+        upgraded: npt.NDArray[np.bool_],
+        baseline: npt.NDArray[np.bool_],
+        membership: dict[str, npt.NDArray[np.bool_]],
+    ) -> dict[str, npt.NDArray[np.float64]]:
+        """Per cell, the uplift of the used records with the labels of random campaign cycles swapped."""
+        first, last = int(ids[campaign].min()), int(ids[campaign].max())
+        used_idx = np.flatnonzero(used)
+        return cycle_swapped_uplift(
+            test_power=test_pw[used_idx],
+            ref_total=ref_total[used_idx],
+            upgraded=upgraded[used_idx],
+            baseline=baseline[used_idx],
+            cell_membership=membership,
+            # a used record outside the campaign's cycles is in neither state, so its cycle does not matter
+            cycle=np.clip(ids[used_idx] - first, 0, last - first),
+            n_cycles=last - first + 1,
+            n_resamples=self.n_resamples,
+            seed=self.bootstrap_seed,
         )
 
     def _choose_references(
@@ -1413,8 +1466,11 @@ def _cell_condition(cell: str) -> tuple[str, str]:
     return (condition, condition_bin) if sep else ("power", cell)
 
 
-def _resample_frames(est: _Estimate) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Return the estimate's resampled uplifts, actual then label-permuted: a row per draw, a column per cell."""
+def _resample_frames(est: _Estimate) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Return the estimate's resampled uplifts: actual, label-permuted, then cycle-swapped.
+
+    Each has a row per draw and a column per cell.
+    """
 
     def _frame(resamples: Mapping[str, npt.NDArray[np.float64]] | None) -> pd.DataFrame:
         cells = list(resamples or {})
@@ -1426,21 +1482,24 @@ def _resample_frames(est: _Estimate) -> tuple[pd.DataFrame, pd.DataFrame]:
         return frame.rename_axis(index="draw")
 
     if est.resamples is not None:
-        return _frame(est.resamples), _frame(est.permuted_resamples)
+        return _frame(est.resamples), _frame(est.permuted_resamples), _frame(est.cycle_swapped)
     return (
         _frame(est.boot.resamples if est.boot is not None else None),
         _frame(est.decision_boot.resamples if est.decision_boot is not None else None),
+        _frame(est.cycle_swapped),
     )
 
 
 def _blended_resamples(
-    blended_cells: Mapping[str, CombinedEstimate], boot_a: BootstrapResult | None, boot_b: BootstrapResult | None
+    blended_cells: Mapping[str, CombinedEstimate],
+    draws_a: Mapping[str, npt.NDArray[np.float64]] | None,
+    draws_b: Mapping[str, npt.NDArray[np.float64]] | None,
 ) -> dict[str, npt.NDArray[np.float64]]:
     """Per cell, the two legs' draw-paired resamples blended at the cell's weight."""
     out = {}
     for cell, blend in blended_cells.items():
-        ra = boot_a.resamples.get(cell, np.array([])) if boot_a is not None else np.array([])
-        rb = boot_b.resamples.get(cell, np.array([])) if boot_b is not None else np.array([])
+        ra = (draws_a or {}).get(cell, np.array([]))
+        rb = (draws_b or {}).get(cell, np.array([]))
         weight = blend.weight_a
         if weight == 1.0:
             out[cell] = ra
@@ -1556,9 +1615,16 @@ def _combine(
         boot=None,
         accounting=a.accounting,
         diagnostics=diagnostics,
-        resamples=_blended_resamples(blended_cells, a.boot, b.boot),
-        permuted_resamples=_blended_resamples(blended_cells, a.decision_boot, b.decision_boot),
+        resamples=_blended_resamples(blended_cells, _draws_of(a.boot), _draws_of(b.boot)),
+        permuted_resamples=_blended_resamples(blended_cells, _draws_of(a.decision_boot), _draws_of(b.decision_boot)),
+        cycle_swapped=None
+        if a.cycle_swapped is None or b.cycle_swapped is None
+        else _blended_resamples(blended_cells, a.cycle_swapped, b.cycle_swapped),
     )
+
+
+def _draws_of(boot: BootstrapResult | None) -> Mapping[str, npt.NDArray[np.float64]] | None:
+    return None if boot is None else boot.resamples
 
 
 def _cell_sigma(boot: BootstrapResult | None, cell: str) -> float:

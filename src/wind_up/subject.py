@@ -195,6 +195,9 @@ class SubjectMeasurement:
         them, so :func:`measurement_of` returns a measurement without them
     :param permuted_resamples: the same from the method's bootstrap with the on and off labels
         shuffled; its draws pair with those of ``resamples``
+    :param cycle_swapped_resamples: the estimate recomputed with the on and off labels swapped in random
+        toggle cycles, a row per draw; the cycles swapped in a draw are the same for every measurement of
+        the same campaign and seed
     """
 
     p50_overall: float
@@ -208,6 +211,7 @@ class SubjectMeasurement:
     warnings: tuple[AnalysisWarning, ...] = ()
     resamples: pd.DataFrame | None = None
     permuted_resamples: pd.DataFrame | None = None
+    cycle_swapped_resamples: pd.DataFrame | None = None
 
 
 def subject_records(

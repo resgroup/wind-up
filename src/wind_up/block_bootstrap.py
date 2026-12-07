@@ -430,6 +430,59 @@ def bootstrap_energy_ratio(
     )
 
 
+def cycle_swapped_uplift(
+    *,
+    test_power: npt.NDArray[np.float64],
+    ref_total: npt.NDArray[np.float64],
+    upgraded: npt.NDArray[np.bool_],
+    baseline: npt.NDArray[np.bool_],
+    cell_membership: Mapping[str, npt.NDArray[np.bool_]],
+    cycle: npt.NDArray[np.int64],
+    n_cycles: int,
+    n_resamples: int,
+    seed: int,
+) -> dict[str, npt.NDArray[np.float64]]:
+    """Re-estimate every cell's ``rho_up / rho_base - 1`` with the on and off labels swapped in random cycles.
+
+    Each draw takes every toggle cycle of the campaign and, with probability one half, calls its on records
+    off and its off records on. The records, their bins and the order of the states inside a cycle stay as they
+    are, so a draw is the estimate the same campaign would have given had its cycles been labelled the other
+    way round at random: scattered about zero whatever the real uplift is.
+
+    All array arguments are parallel over the used records. The swaps are drawn per cycle of the campaign,
+    not per used record, so two estimates over different records of one campaign, given the same ``seed``
+    and ``n_cycles``, swap the same cycles in the same draw.
+
+    :param cycle: each used record's toggle cycle, counted from the campaign's first cycle (``0 .. n_cycles - 1``)
+    :param n_cycles: the campaign's number of toggle cycles, whether or not a used record falls in each
+    :param n_resamples: draws to make
+    :param seed: RNG seed, so the draws are reproducible and shared between estimates
+    :return: per cell, the uplift of each draw (NaN where a draw was degenerate, as for the bootstrap)
+    """
+    names = list(cell_membership)
+    if len(test_power) == 0 or n_cycles <= 0 or n_resamples <= 0:
+        return {name: np.full(max(n_resamples, 0), np.nan) for name in names}
+    # Per (cycle, cell): the four sums of the estimate, as labelled.
+    per_cycle = np.zeros((n_cycles, len(names), _N_QUANTITIES))
+    for i, name in enumerate(names):
+        member = cell_membership[name]
+        for k, (segment, values) in enumerate(
+            ((upgraded, test_power), (upgraded, ref_total), (baseline, test_power), (baseline, ref_total))
+        ):
+            per_cycle[:, i, k] = np.bincount(cycle, weights=np.where(member & segment, values, 0.0), minlength=n_cycles)
+    as_labelled = per_cycle.sum(axis=0)
+    # Swapping a cycle moves its on sums to off and its off sums to on.
+    change = (per_cycle[..., [2, 3, 0, 1]] - per_cycle).reshape(n_cycles, -1)
+    rng = np.random.default_rng(seed)
+    totals = np.zeros((n_resamples, len(names), _N_QUANTITIES))
+    for lo in range(0, n_resamples, _RESAMPLE_CHUNK):
+        hi = min(lo + _RESAMPLE_CHUNK, n_resamples)
+        swapped = rng.integers(0, 2, size=(hi - lo, n_cycles)).astype(float)
+        totals[lo:hi] = as_labelled + (swapped @ change).reshape(hi - lo, len(names), _N_QUANTITIES)
+    uplift = _uplift_from_totals(totals, reference_floor=_MIN_REFERENCE_FRACTION * as_labelled)
+    return {name: uplift[:, i] for i, name in enumerate(names)}
+
+
 def _bootstrap_weight(n_min: int) -> float:
     """Weight on the bootstrap for a cell with ``n_min`` records on its thinner side."""
     span = _BLEND_HI_RECORDS - _BLEND_LO_RECORDS
