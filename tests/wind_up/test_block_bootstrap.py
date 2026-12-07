@@ -17,6 +17,7 @@ from wind_up.block_bootstrap import (
     bootstrap_energy_ratio,
     bootstrap_ratio_uplift,
     combine_estimates,
+    cycle_swapped_uplift,
     relative_scatter,
 )
 
@@ -623,3 +624,44 @@ class TestEnergyRatio:
         result = _run_ratio(empty)
         assert np.isnan(result.sigma)
         assert result.n_blocks == 0
+
+
+class TestCycleSwappedUplift:
+    @staticmethod
+    def _records(cycles: range, *, rng: np.random.Generator) -> dict[str, np.ndarray]:
+        cycle = np.repeat(np.asarray(cycles, dtype=np.int64), 12)
+        upgraded = np.tile(np.arange(12) >= 6, len(cycles))
+        ref_total = rng.uniform(500.0, 1500.0, len(cycle))
+        return {
+            "test_power": ref_total * rng.normal(1.0, 0.05, len(cycle)),
+            "ref_total": ref_total,
+            "upgraded": upgraded,
+            "baseline": ~upgraded,
+            "cycle": cycle,
+        }
+
+    def test_a_cycle_is_swapped_in_the_same_draws_whichever_other_cycles_are_present(self) -> None:
+        records = self._records(range(5, 45), rng=np.random.default_rng(3))
+        everything = np.ones(len(records["cycle"]), dtype=bool)
+        whole = cycle_swapped_uplift(**records, cell_membership={"all": everything}, n_resamples=200, seed=1)["all"]
+        # the same records plus an earlier and a later cycle that hold a record in neither state
+        idle = {
+            "test_power": np.array([900.0, 900.0]),
+            "ref_total": np.array([900.0, 900.0]),
+            "upgraded": np.array([False, False]),
+            "baseline": np.array([False, False]),
+            "cycle": np.array([-3, 60], dtype=np.int64),
+        }
+        wider = {key: np.concatenate([idle[key][:1], values, idle[key][1:]]) for key, values in records.items()}
+        padded = cycle_swapped_uplift(
+            **wider, cell_membership={"all": np.ones(len(wider["cycle"]), dtype=bool)}, n_resamples=200, seed=1
+        )["all"]
+        np.testing.assert_allclose(padded, whole)
+
+    def test_the_draws_are_centred_on_no_uplift(self) -> None:
+        records = self._records(range(200), rng=np.random.default_rng(4))
+        records["test_power"] = np.where(records["upgraded"], 1.05, 1.0) * records["test_power"]
+        draws = cycle_swapped_uplift(
+            **records, cell_membership={"all": np.ones(len(records["cycle"]), dtype=bool)}, n_resamples=500, seed=2
+        )["all"]
+        assert abs(draws.mean()) < 0.2 * draws.std(ddof=1)
