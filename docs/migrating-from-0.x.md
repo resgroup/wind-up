@@ -89,7 +89,9 @@ On this route some things that were configuration in 0.x come from the facts ins
   before period is the after period that many years earlier, or `prepost` as given. The before
   period must not start before the analysis's `period` (or the plan, when the period is open).
 - **Staggered subjects** are compared in groups that share a plan, after one preprocessing over every
-  group's records. Each subject's sigma is its own (v0's `sigma_test`). In a prepost analysis, each
+  group's records. Each subject's sigma is v0's `sigma`: its own `sigma_test`, no less than its
+  group's `sigma_ref`. Both are beside it (`aep_sigma_test`, `aep_sigma_ref` and the `campaign_`
+  ones), and the analysis's sigma is the same however the subjects are grouped. In a prepost analysis, each
   reference v0 tests against the group's other references is a placebo row, so `combine_placebos`
   works for prepost analyses too.
 - **Test turbines, toggle signal and settling time** come from the modification (a `Change` of kind

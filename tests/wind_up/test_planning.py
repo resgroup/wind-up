@@ -244,7 +244,9 @@ def test_a_subject_without_records_is_unplanned() -> None:
 def test_a_toggle_without_an_eligible_reference_is_unplanned() -> None:
     control = modification(name="control", timing=[(day(100), SCHEDULE)])
     plans = farm(control).plan(analysis("control", references=["T6"]))
-    assert "no candidate is an eligible power reference" in plans.unplanned["T1"]
+    reason = plans.unplanned["T1"]
+    assert "no candidate is an eligible power reference" in reason
+    assert "T6: " in reason
 
 
 def test_a_candidate_toggling_through_the_span_is_not_eligible() -> None:
@@ -310,3 +312,14 @@ def test_a_toggle_against_a_measurement_alone_needs_no_turbine_reference() -> No
     made = dataclasses.replace(farm(control), non_turbine_measurements=[lidar])
     plan = made.plan(analysis("control", references=["LiDAR"])).plans["T1"]
     assert plan.power_references == ()
+
+
+def test_subjects_sharing_a_changeover_and_references_share_a_span_despite_a_missing_last_record() -> None:
+    """Pins two subjects one record apart at the end getting two spans, hence two comparisons."""
+    made = farm(modification(turbines=["T1", "T2"], timing=day(150)), days=200)
+    last = made.records.index.max()
+    kept = made.records[~((made.records[COLS.turbine] == "T1") & (made.records.index == last))]
+    plans = dataclasses.replace(made, records=kept).plan(analysis(references=["T3", "T4"])).plans
+    assert plans["T1"].power_references == plans["T2"].power_references
+    assert (plans["T1"].start, plans["T1"].end) == (plans["T2"].start, plans["T2"].end)
+    assert plans["T1"].post == plans["T2"].post - HOUR

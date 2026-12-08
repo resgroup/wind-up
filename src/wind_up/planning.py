@@ -168,6 +168,7 @@ def plan_subjects(
     plans: dict[str, AnalysisPlan] = {}
     unplanned: dict[str, str] = {}
     warnings: list[AnalysisWarning] = []
+    searched: dict[str, pd.Series] = {}
     for subject in facts.subjects_of(analysis):
         candidates = _candidates(facts, analysis, subject=subject)
         switches = sorted(
@@ -193,6 +194,8 @@ def plan_subjects(
             else:
                 window = None
                 changeover = _changeover(measured, subject=subject, within=analysis.period)
+            if span is None and window is None and subject in own_valid.columns:
+                searched[subject] = own_valid[subject]
             if span is not None or window is None:
                 plans[subject] = plan_analysis(
                     layout,
@@ -228,9 +231,35 @@ def plan_subjects(
             unplanned[subject] = str(error)
             message = f"{subject} could not be planned: {error}"
             warnings.append(AnalysisWarning(severity="high", step=PLAN_STEP, turbine=subject, message=message))
+    plans = _sharing_spans(plans, valid=searched)
     if analysis.period[1] is not None:
         plans = {t: replace(p, end=min(p.end, analysis.period[1])) for t, p in plans.items()}
     return Plans(plans=plans, unplanned=unplanned, warnings=tuple(warnings))
+
+
+def _sharing_spans(plans: dict[str, AnalysisPlan], *, valid: Mapping[str, pd.Series]) -> dict[str, AnalysisPlan]:
+    """Return ``plans`` with one span for those sharing a changeover and power references, where it costs nothing.
+
+    Among such plans, one's start moves to the earliest and its end to the latest when its subject has no
+    record valid for uplift in between. Only the subjects in ``valid`` are moved: timestamps to whether
+    the subject's record is valid for uplift.
+    """
+    sharing: dict[tuple, list[str]] = {}
+    for subject, plan in plans.items():
+        if subject in valid:
+            sharing.setdefault((plan.changeover, frozenset(plan.power_references)), []).append(subject)
+    out = dict(plans)
+    for members in sharing.values():
+        start = min(plans[m].start for m in members)
+        end = max(plans[m].end for m in members)
+        for member in members:
+            plan, own = plans[member], valid[member]
+            times = pd.DatetimeIndex(own.index)
+            start_for = plan.start if own[(times >= start) & (times < plan.start)].any() else start
+            end_for = plan.end if own[(times >= plan.end) & (times < end)].any() else end
+            if (start_for, end_for) != (plan.start, plan.end):
+                out[member] = replace(plan, start=start_for, end=end_for)
+    return out
 
 
 def _change_windows(facts: WindFarmFacts, *, turbine: str, first_record: pd.Timestamp) -> list[Window]:

@@ -855,7 +855,7 @@ class TestPlacebo:
         assert rows["placebo"].tolist() == [False, True]
         assert rows.loc["T3", "campaign_uplift"] == 0.001
         assert rows.loc["T3", "placebo_for"] == "T1"
-        assert rows.loc["T1", "campaign_sigma"] == 0.008
+        assert rows.loc["T1", "campaign_sigma"] == 0.01
         assert out.campaign_uplift == 0.03
 
 
@@ -912,3 +912,51 @@ class TestReviewedToggleCases:
             _method(tmp_path, options=options), ff.facts(changes=[trial]), analysis, use_lt_distribution=False
         )
         assert cfg.analysis_last_dt_utc_start == ff.at(4) - ff.TIMEBASE
+
+
+class TestTheHeadlineOverSeveralGroups:
+    def test_each_subjects_sigma_is_floored_at_its_groups_reference_sigma(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Pins the headline, and the per-turbine sigmas, of several groups using v0's unfloored ``sigma_test``."""
+
+        def group(subject: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+            trdf = pd.DataFrame(
+                {"test_wtg": [subject], "ref": ["T3"], "pp_valid_hours_post": [10.0], "pp_valid_hours_pre": [9.0]}
+            )
+            tdf = pd.DataFrame(
+                {
+                    "test_wtg": [subject],
+                    "is_ref": [False],
+                    "p50_uplift": [0.03],
+                    "sigma": [0.02],
+                    "sigma_test": [0.008],
+                    "sigma_ref": [0.02],
+                }
+            )
+            return trdf, tdf
+
+        monkeypatch.setattr(BinnedPowerCurveMethod, "_run", lambda *_a, **_k: [group("T1"), group("T2")])
+        monkeypatch.setattr(binned_power_curve, "_actual_energy", lambda _pairs: 100.0)
+        control = Change(
+            name="control",
+            kind="modification",
+            turbines=("T1", "T2"),
+            timing={"T1": ff.toggle_frame(), "T2": ff.toggle_frame(first=12)},
+        )
+        analysis = _analysis(
+            changes="control",
+            subjects=["T1", "T2"],
+            references=["T3"],
+            report="campaign",
+            combination="inverse_variance",
+        )
+        (out,) = _method(tmp_path, options=TOGGLE_OPTIONS).estimate(ff.facts(changes=[control]), [analysis])
+        rows = out.per_turbine.set_index("turbine")
+        assert rows["campaign_sigma"].tolist() == [0.02, 0.02]
+        assert rows["campaign_sigma_test"].tolist() == [0.008, 0.008]
+        assert rows["campaign_sigma_ref"].tolist() == [0.02, 0.02]
+        combined = wind_up.combine_subjects(out, combination="inverse_variance")
+        assert (combined.campaign_uplift, combined.campaign_sigma) == (out.campaign_uplift, out.campaign_sigma)
+        assert out.campaign_uplift == pytest.approx(0.03)
+        assert out.campaign_sigma == pytest.approx((0.02 / np.sqrt(2) + 0.02) / 2)
