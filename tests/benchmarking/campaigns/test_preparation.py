@@ -292,7 +292,7 @@ class TestSettling:
             upgraded_turbines=["T01"],
             upgrade_timing=ToggleSchedule(period=pd.Timedelta(hours=4), start=self.START),
             analysis_period=(self.START, self.START + pd.Timedelta(hours=6)),
-            works={},
+            installation_windows={},
             settling_time=pd.Timedelta(minutes=30),
         )
         out = withhold_settling(self.frame(), spec=spec)

@@ -638,9 +638,9 @@ group is Kelmarsh at L12, which reads **+1.10 pp** against a truth of 0 in the `
 +1.48 in the exclusion arms) — and its references read +0.62 to +0.98 pp over the same window, so
 the bias is common-mode and the references see it.
 
-**4. "L12" is never 12 months.** The data window runs to the last *trial* turbine's works end plus
+**4. "L12" is never 12 months.** The data window runs to the last *trial* turbine's installation end plus
 the requested length, and the selector then truncates each turbine's span at the first rollout
-turbine whose works fall inside it. Delivered: 266 to 326 days at Penmanshiel, 291 at Kelmarsh,
+turbine whose installation falls inside it. Delivered: 266 to 326 days at Penmanshiel, 291 at Kelmarsh,
 where it also costs a power reference. The L axis is therefore confounded with reference
 availability, and the label overstates what was run.
 

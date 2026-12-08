@@ -1,9 +1,9 @@
-"""Synthetic trial-then-rollout campaigns: realistic works schedules on real SCADA.
+"""Synthetic trial-then-rollout campaigns: realistic installation schedules on real SCADA.
 
 A campaign draws a trial of a few turbines from :func:`~wind_up.campaign_design.design_campaign`,
-schedules their works on UK working days with one or two teams, and optionally rolls the upgrade
+schedules their installations on UK working days with one or two teams, and optionally rolls the upgrade
 out to every other turbine some months later. The upgrade injected is the AeroUp shape, scaled by
-a multiplier. The works become a works table, so the period selector chooses each analysed
+a multiplier. The installations become an installation windows table, so the period selector chooses each analysed
 turbine's span as it would for a real campaign. A site's campaigns tile its data: each tile's
 trial starts at its own place in the data, and tests turbines the earlier tiles did not.
 
@@ -67,7 +67,7 @@ ROLLOUT_TEAMS = (1, 2)
 TRIAL_PRE_MONTHS = 24
 TRIAL_MIN_POST_MONTHS = 12
 TRIAL_MAX_TEST_TURBINES = 3
-# Room left after a trial's start for its works, beyond their scheduled length.
+# Room left after a trial's start for its installations, beyond their scheduled length.
 TRIAL_START_MARGIN_DAYS = 31
 # Tile i's trial starts at the fractional part of i times this along the span trials may start in.
 TILE_STEP = (np.sqrt(5.0) - 1.0) / 2.0
@@ -76,7 +76,7 @@ ROLLOUT_LAG_MONTHS = (6, 9)
 SHUTDOWN_FROM = (12, 24)
 SHUTDOWN_TO = (1, 2)
 
-WORKS_COLUMNS = ("Turbine", "First date of works", "Last date of works")
+INSTALLATION_COLUMNS = ("Turbine", "First date of installation", "Last date of installation")
 
 # One-off changes to UK bank holidays: (moved away, added).
 _ONE_OFF_HOLIDAYS: dict[int, tuple[tuple[dt.date, ...], tuple[dt.date, ...]]] = {
@@ -129,7 +129,7 @@ class RolloutSite:
 
 
 def hot_site() -> RolloutSite:
-    """Return Hill of Towie over 2016-2020, before its real AeroUp works, without its eastern turbines.
+    """Return Hill of Towie over 2016-2020, before its real AeroUp installations, without its eastern turbines.
 
     T16 to T21 are neither tested nor used as references: T16's noise-mode sectors move with its
     2017 yaw re-calibration, T17 sits in its wake, and the rest of the eastern group is left out
@@ -211,7 +211,7 @@ def bank_holidays(year: int) -> frozenset[dt.date]:
 
 
 def is_working_day(day: dt.date) -> bool:
-    """Whether works happen on ``day``: a weekday, not a bank holiday, outside the Christmas shutdown."""
+    """Whether installations happen on ``day``: a weekday, not a bank holiday, outside the Christmas shutdown."""
     in_shutdown = (day.month, day.day) >= SHUTDOWN_FROM or (day.month, day.day) <= SHUTDOWN_TO
     return day.weekday() < _SATURDAY and not in_shutdown and day not in bank_holidays(day.year)
 
@@ -264,10 +264,10 @@ def _last_monday(year: int, month: int) -> dt.date:
     return last - dt.timedelta(days=last.weekday())
 
 
-# --- the works schedule ------------------------------------------------------------------------
+# --- the installation schedule -------------------------------------------------------------------------
 
 
-def works_schedule(
+def installation_schedule(
     order: Sequence[str],
     *,
     start: dt.date,
@@ -275,38 +275,38 @@ def works_schedule(
     working_days: tuple[int, int] = WORKING_DAYS_PER_TURBINE,
     rng: np.random.Generator,
 ) -> dict[str, Window]:
-    """Schedule works on ``order``'s turbines, each team taking the next turbine when it finishes.
+    """Schedule installations on ``order``'s turbines, each team taking the next turbine when it finishes.
 
     Every team starts on the first working day on or after ``start``. Each turbine takes a number of
-    working days drawn uniformly from ``working_days`` (inclusive), so its works start and end on
+    working days drawn uniformly from ``working_days`` (inclusive), so its installation starts and ends on
     working days. Windows are whole days, ``[first 00:00, last + 1 day 00:00)`` UTC.
 
     :param order: the turbines, in the order they are worked
-    :param start: the earliest day works may start
-    :param n_teams: how many turbines may be in works at once
+    :param start: the earliest day installations may start
+    :param n_teams: how many turbines may be in installation at once
     :param working_days: the least and most working days a turbine takes
     :param rng: draws each turbine's working days
     """
     free = [working_day_on_or_after(start)] * n_teams
-    works: dict[str, Window] = {}
+    installations: dict[str, Window] = {}
     for turbine in order:
         team = min(range(n_teams), key=free.__getitem__)
         days = int(rng.integers(working_days[0], working_days[1] + 1))
         first = last = free[team]
         for _ in range(days - 1):
             last = working_day_on_or_after(last + dt.timedelta(days=1))
-        works[turbine] = (_utc(first), _utc(last + dt.timedelta(days=1)))
+        installations[turbine] = (_utc(first), _utc(last + dt.timedelta(days=1)))
         free[team] = working_day_on_or_after(last + dt.timedelta(days=1))
-    return works
+    return installations
 
 
-def works_table(works: Mapping[str, Window]) -> pd.DataFrame:
-    """Return ``works`` as a works table in the Zenodo shape: turbine, first and last date of works."""
+def installation_table(installations: Mapping[str, Window]) -> pd.DataFrame:
+    """Return ``installations`` as a table in the Zenodo shape: turbine, first and last date of installation."""
     rows = [
         (turbine, start.date().isoformat(), (end - pd.Timedelta(days=1)).date().isoformat())
-        for turbine, (start, end) in works.items()
+        for turbine, (start, end) in installations.items()
     ]
-    return pd.DataFrame(rows, columns=list(WORKS_COLUMNS))
+    return pd.DataFrame(rows, columns=list(INSTALLATION_COLUMNS))
 
 
 def _utc(day: dt.date) -> pd.Timestamp:
@@ -324,27 +324,27 @@ class RolloutDraw:
     :param seed: the seed it was drawn from
     :param trial: the trial turbines, the analysed ones
     :param rollout: the turbines worked in the full rollout; empty without one
-    :param works: every worked turbine's works window
+    :param installations: every worked turbine's installation window
     """
 
     site: RolloutSite
     seed: int
     trial: tuple[str, ...]
     rollout: tuple[str, ...]
-    works: Mapping[str, Window]
+    installations: Mapping[str, Window]
 
     @property
     def trial_start(self) -> pd.Timestamp:
-        """When the first trial works start."""
-        return min(self.works[t][0] for t in self.trial)
+        """When the first trial installations start."""
+        return min(self.installations[t][0] for t in self.trial)
 
     @property
     def last_trial_end(self) -> pd.Timestamp:
-        """When the last trial works end."""
-        return max(self.works[t][1] for t in self.trial)
+        """When the last trial installations end."""
+        return max(self.installations[t][1] for t in self.trial)
 
     def shifted(self, months: int) -> RolloutDraw:
-        """Return this draw with every works window ``months`` later, in the same season as that.
+        """Return this draw with every installation window ``months`` later, in the same season as that.
 
         When the shifted trial would start less than ``TRIAL_PRE_MONTHS`` into the data, or end less
         than ``TRIAL_MIN_POST_MONTHS`` before its end, it moves a whole number of years back or
@@ -357,7 +357,10 @@ class RolloutDraw:
         earliest = self.site.data_start + pd.DateOffset(months=TRIAL_PRE_MONTHS)
         for years in (0, -1, 1, -2, 2):
             offset = pd.DateOffset(months=months + 12 * years)
-            draw = replace(self, works={t: (start + offset, end + offset) for t, (start, end) in self.works.items()})
+            draw = replace(
+                self,
+                installations={t: (start + offset, end + offset) for t, (start, end) in self.installations.items()},
+            )
             if draw.trial_start >= earliest and (
                 draw.last_trial_end + pd.DateOffset(months=TRIAL_MIN_POST_MONTHS) <= self.site.data_end
             ):
@@ -366,11 +369,11 @@ class RolloutDraw:
         raise ValueError(msg)
 
     def data_start(self, pre_months: int) -> pd.Timestamp:
-        """Return the start of the data a campaign with ``pre_months`` before the first trial works sees."""
+        """Return the start of the data a campaign with ``pre_months`` before the first trial installations sees."""
         return max(self.site.data_start, self.trial_start - pd.DateOffset(months=pre_months))
 
     def data_end(self, post_months: int) -> pd.Timestamp:
-        """Return the end of the data a campaign with ``post_months`` after the last trial works sees."""
+        """Return the end of the data a campaign with ``post_months`` after the last trial installations sees."""
         return min(self.site.data_end, self.last_trial_end + pd.DateOffset(months=post_months))
 
     def data_window(self, *, pre_months: int, post_months: int) -> Window:
@@ -394,11 +397,11 @@ def draw_rollout(
     the site allows (one when it allows only one), none of ``site.excluded``: the design with the highest total kept
     share for an upgrade expected to give ``expected_uplift`` under ``rose``, among the turbines not
     in ``tested``, or among all of them when those cannot make the trial.
-    Its works start at the fractional part of ``tile * TILE_STEP`` along the days from 24 months
-    into the data to the last day that leaves room for the works and 12 months after them, with
+    Its installations start at the fractional part of ``tile * TILE_STEP`` along the days from 24 months
+    into the data to the last day that leaves room for the installations and 12 months after them, with
     one or two teams. How much data before the trial a campaign sees is chosen when the campaign
     is built (see :meth:`RolloutDraw.data_window`). A full rollout works every other turbine,
-    starting 6 to 9 months after the last trial works end.
+    starting 6 to 9 months after the last trial installations end.
 
     :param site: the site to draw on
     :param seed: the draw's seed; the same seed, tile and ``tested`` give the same draw
@@ -430,7 +433,7 @@ def draw_rollout(
     n_teams = int(rng.choice(TRIAL_TEAMS))
     days_seed = int(rng.integers(2**32))
     earliest = (site.data_start + pd.DateOffset(months=TRIAL_PRE_MONTHS)).date()
-    nominal = works_schedule(trial, start=earliest, n_teams=n_teams, rng=np.random.default_rng(days_seed))
+    nominal = installation_schedule(trial, start=earliest, n_teams=n_teams, rng=np.random.default_rng(days_seed))
     length = max(end for _, end in nominal.values()) - min(start for start, _ in nominal.values())
     latest = (
         site.data_end
@@ -443,11 +446,11 @@ def draw_rollout(
         raise ValueError(msg)
     offset = int(np.floor(((tile * TILE_STEP) % 1.0) * ((latest - earliest).days + 1)))
     start = earliest + dt.timedelta(days=offset)
-    works = works_schedule(trial, start=start, n_teams=n_teams, rng=np.random.default_rng(days_seed))
-    last_trial_end = max(end for _, end in works.values())
+    installations = installation_schedule(trial, start=start, n_teams=n_teams, rng=np.random.default_rng(days_seed))
+    last_trial_end = max(end for _, end in installations.values())
     if last_trial_end + pd.DateOffset(months=TRIAL_MIN_POST_MONTHS) > site.data_end:
         msg = (
-            f"{site.name}: the trial works end {last_trial_end.date()}, leaving less than "
+            f"{site.name}: the trial installations end {last_trial_end.date()}, leaving less than "
             f"{TRIAL_MIN_POST_MONTHS} months of data after them"
         )
         raise ValueError(msg)
@@ -459,8 +462,10 @@ def draw_rollout(
             (last_trial_end + pd.DateOffset(months=ROLLOUT_LAG_MONTHS[1])).date(),
             rng=rng,
         )
-        works |= works_schedule(rollout, start=lag_start, n_teams=int(rng.choice(ROLLOUT_TEAMS)), rng=rng)
-    return RolloutDraw(site=site, seed=seed, trial=trial, rollout=rollout, works=works)
+        installations |= installation_schedule(
+            rollout, start=lag_start, n_teams=int(rng.choice(ROLLOUT_TEAMS)), rng=rng
+        )
+    return RolloutDraw(site=site, seed=seed, trial=trial, rollout=rollout, installations=installations)
 
 
 def _trial_design(
@@ -554,20 +559,20 @@ def rollout_campaign(
     """Build the campaign of ``draw`` with the AeroUp change scaled by ``multiplier``.
 
     The trial turbines are analysed; every other turbine not in ``site.excluded`` is a candidate
-    reference. The data ends ``post_months`` after the last trial works (see
-    :meth:`RolloutDraw.data_window`), and only works starting before then are declared; how much
+    reference. The data ends ``post_months`` after the last trial installations (see
+    :meth:`RolloutDraw.data_window`), and only installations starting before then are declared; how much
     data the campaign sees before the trial is the SCADA window's choice. The change is injected
-    into the trial and any rollout turbine from its own works end. The analysis span is left to the
+    into the trial and any rollout turbine from its own installation end. The analysis span is left to the
     period selector. The campaign declares ``expected_uplift`` whatever ``multiplier`` is.
 
     :param draw: the drawn campaign
     :param multiplier: scales the AeroUp change; 0 injects nothing
-    :param post_months: months of data after the last trial works end
+    :param post_months: months of data after the last trial installations end
     :param expected_uplift: the uplift the campaign declares, which sets its wake reach
     """
     site = draw.site
     end = draw.data_end(post_months)
-    works = {t: [w] for t, w in draw.works.items() if w[0] < end}
+    installations = {t: [w] for t, w in draw.installations.items() if w[0] < end}
     return SyntheticCampaign(
         upgraded_turbines=sorted(draw.trial),
         upgrade_timing=None,
@@ -580,7 +585,7 @@ def rollout_campaign(
         analysis_period=None,
         columns=site.columns,
         seed=draw.seed,
-        works=works,
-        other_upgraded=[t for t in draw.rollout if t in works],
+        installation_windows=installations,
+        other_upgraded=[t for t in draw.rollout if t in installations],
         wake_reach_d=reach_from_uplift(expected_uplift),
     )

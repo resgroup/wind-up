@@ -2129,13 +2129,13 @@ class TestReferenceReadings:
             "R4": ["R1", "R2", "R3"],
         }
 
-    def test_a_reading_uses_no_record_inside_the_test_turbines_works_window(self) -> None:
+    def test_a_reading_uses_no_record_inside_the_test_turbines_changeover(self) -> None:
         mi = _planned_case(step=0.0, reserves=())
         changeover = pd.Timestamp(mi.timing)  # type: ignore[arg-type]
-        works = (changeover - pd.Timedelta(days=2), changeover)
-        mi = _input(scada_df=mi.records, test_wtg="T1", given=dataclasses.replace(mi, works=works))
+        window = (changeover - pd.Timedelta(days=2), changeover)
+        mi = _input(scada_df=mi.records, test_wtg="T1", given=dataclasses.replace(mi, changeover=window))
         valid = _reference_input(mi, target="R1", references=["R2", "R3", "R4"]).valid_for_uplift
-        inside = (valid.index >= works[0]) & (valid.index < works[1])
+        inside = (valid.index >= window[0]) & (valid.index < window[1])
         assert not valid.loc[inside, "R1"].any()
         assert valid.loc[~inside, "R1"].all()
         assert valid.loc[inside, "R2"].all()
@@ -2593,7 +2593,7 @@ class TestTrainingPeriodRule:
     def test_the_before_period_trains_under_nine_months_after(self) -> None:
         assert training_period(before_months=3.0, after_months=8.4, before_hours=1000.0, after_hours=5000.0) == "before"
 
-    def test_nine_months_is_judged_to_within_the_works_window(self) -> None:
+    def test_nine_months_is_judged_to_within_the_changeover(self) -> None:
         assert training_period(before_months=3.0, after_months=8.6, before_hours=1000.0, after_hours=5000.0) == "after"
 
     def test_the_after_period_trains_when_longer_with_more_usable_hours(self) -> None:

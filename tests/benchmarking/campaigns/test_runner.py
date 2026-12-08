@@ -225,7 +225,7 @@ class TestAPlannedCampaign:
             north_offsets=[],
             rated_power_kw=spec.rated_power_kw,
             analysis_period=None,
-            works=spec.works,
+            installation_windows=spec.installation_windows,
             exclusions=spec.exclusions,
         )
         frame = hourly_scada()
@@ -245,13 +245,13 @@ class TestAPlannedCampaign:
         synthetic = result.report.scada_df
         original = dataset.original_df[visible_mask(declared.spec(), dataset.original_df)]
         t0 = synthetic[synthetic[HOT_COLUMNS.turbine] == "T0"].index
-        window = (t0 >= plan.works[1]) & (t0 < plan.end)
+        window = (t0 >= plan.changeover[1]) & (t0 < plan.end)
         inside_exclusion = (t0 >= self.EXCLUDED[0]) & (t0 < self.EXCLUDED[1])
 
         def truth(mask: np.ndarray) -> float:
             return true_uplift(synthetic, original, test_wtg="T0", mask=mask).overall
 
-        return result, plan, truth(window & ~inside_exclusion), truth(window), truth(t0 >= plan.works[1])
+        return result, plan, truth(window & ~inside_exclusion), truth(window), truth(t0 >= plan.changeover[1])
 
     def test_truth_skips_the_test_turbines_excluded_rows(self) -> None:
         result, _, expected, with_excluded, _ = self.result_and_expected()
@@ -281,7 +281,7 @@ def test_an_unplanned_turbine_is_left_out_of_the_farm_truth() -> None:
         north_offsets=[],
         rated_power_kw=spec.rated_power_kw,
         analysis_period=None,
-        works=spec.works,
+        installation_windows=spec.installation_windows,
         exclusions=spec.exclusions,
     )
     dataset = declared.generate(without_pre(hourly_scada(), "T6"))

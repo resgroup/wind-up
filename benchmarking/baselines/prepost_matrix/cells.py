@@ -62,8 +62,9 @@ class MatrixSettings:
     :param seeds: campaigns (tiles) per synthetic site, keyed ``hot``, ``pen``, ``kel``
     :param multipliers: the AeroUp shape's scalings, paired within a campaign
     :param ks: power references per test turbine
-    :param pre_months: months of data before the first trial works start (before the changeover for a real campaign)
-    :param post_months: months of data after the last trial works end (after the changeover for a real campaign)
+    :param pre_months: months of data before the first trial installations start (before the changeover for a real
+        campaign)
+    :param post_months: months of data after the last trial installations end (after the changeover for a real campaign)
     :param exclusion_k: the one K the exclusion arms run at; the small-change arms run at every K of ``ks``
     :param exclusion_arms: which of the exclusion arms run
     :param small_arms: which of the small-change arms run
@@ -71,7 +72,7 @@ class MatrixSettings:
     :param min_side_days: the shortest side the period selector may choose, so that every post length is analysed
     :param min_total_months: the fewest months before and after together a cell may have; shorter shapes are left out
     :param master_seed: every campaign draw is keyed on it
-    :param season_shifts: months each synthetic campaign's works are moved by (see
+    :param season_shifts: months each synthetic campaign's installations are moved by (see
         :meth:`~benchmarking.campaigns.rollout.RolloutDraw.shifted`), each a cell of its own
     """
 
@@ -112,11 +113,11 @@ class Cell:
     :param seed_index: which of the site's campaigns; ``None`` for a real campaign
     :param multiplier: the AeroUp scaling; ``None`` for a real campaign
     :param k: power references per test turbine
-    :param pre_months: months of data before the (first trial) works start; ``None`` for all of a real
+    :param pre_months: months of data before the (first trial) installations start; ``None`` for all of a real
         campaign's data, Pmax
-    :param post_months: months of data after the (last trial) works end; ``None`` for all of a real
+    :param post_months: months of data after the (last trial) installations end; ``None`` for all of a real
         campaign's data, Lmax
-    :param season_shift: months the synthetic campaign's works are moved by; 0 for a real campaign
+    :param season_shift: months the synthetic campaign's installations are moved by; 0 for a real campaign
     """
 
     arm: Arm
@@ -182,7 +183,7 @@ SIZES: dict[str, StudySize] = {
         MatrixSettings(seeds={"hot": 6, "pen": 7, "kel": 6}, ks=(3, 4), exclusion_arms=()),
         workers=10,
     ),
-    # The big matrix's campaigns in the validation domain, each with its works in all four seasons, so
+    # The big matrix's campaigns in the validation domain, each with its installations in all four seasons, so
     # the season of the upgrade can be judged within a campaign; no real campaign.
     "season": StudySize(
         MatrixSettings(

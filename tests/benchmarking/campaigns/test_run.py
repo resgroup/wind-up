@@ -252,7 +252,7 @@ def test_a_toggle_campaign_runs_through_the_same_core() -> None:
 
 
 class TestAPlannedCampaign:
-    """A campaign declared with works windows runs each upgraded turbine over its own planned span."""
+    """A campaign declared with installation windows runs each upgraded turbine over its own planned span."""
 
     @staticmethod
     def planned(methods: list | None = None, **overrides: object) -> tuple:
@@ -283,7 +283,7 @@ class TestAPlannedCampaign:
             assert seen.records.index.min() >= plan.start
             assert seen.records.index.max() < plan.end
             assert seen.candidate_references == list(plan.power_references)
-            assert seen.timing == plan.works[1]
+            assert seen.timing == plan.changeover[1]
 
     def test_excluded_rows_reach_the_method_labelled_missing_and_northed(self) -> None:
         _, _, method = self.planned()
@@ -314,7 +314,7 @@ class TestAPlannedCampaign:
         inside = (t4.index >= pd.Timestamp("2019-02-01", tz="UTC")) & (t4.index < pd.Timestamp("2019-02-05", tz="UTC"))
         assert not t4.loc[inside, VALID_NORTHING_COL].any()
 
-    def test_the_test_turbines_works_rows_are_dropped(self) -> None:
+    def test_the_test_turbines_installation_rows_are_dropped(self) -> None:
         _, report, _ = self.planned()
         t0 = report.scada_df[report.scada_df[HOT_COLUMNS.turbine] == "T0"]
         assert not (

@@ -38,7 +38,7 @@ from wind_up.wake_reach import MAX_REACH_D
 from wind_up.waking import UPWIND_COL, WAKING_SCENARIO_COL
 
 if TYPE_CHECKING:
-    from wind_up.record_selection import ChangedTimes, WorksWindow
+    from wind_up.record_selection import ChangedTimes, ChangeWindow
 
 INDEX = pd.date_range("2020-01-01", periods=8, freq="10min", tz="UTC")
 TURBINES = ("T01", "T02", "T03")
@@ -326,8 +326,8 @@ def day(text: str) -> pd.Timestamp:
 LINE = Layout.from_frame(line_layout([0.0, 300.0, 600.0]).replace({"name": {"T0": "T01", "T1": "T02", "T2": "T03"}}))
 
 
-def at_max_reach(works: dict[str, list[tuple[pd.Timestamp, pd.Timestamp]]]) -> dict[str, list[WorksWindow]]:
-    return {t: [(w0, w1, MAX_REACH_D) for w0, w1 in windows] for t, windows in works.items()}
+def at_max_reach(change_windows: dict[str, list[tuple[pd.Timestamp, pd.Timestamp]]]) -> dict[str, list[ChangeWindow]]:
+    return {t: [(w0, w1, MAX_REACH_D) for w0, w1 in windows] for t, windows in change_windows.items()}
 
 
 class TestReach:
@@ -340,7 +340,7 @@ class TestReach:
     def test_a_four_diameter_reach_keeps_a_six_and_drops_a_three(self) -> None:
         changed = changed_times(
             test_wtg="T02",
-            works={"T03": [(day("2020-01-01"), day("2020-01-01"), 4.0)]},
+            change_windows={"T03": [(day("2020-01-01"), day("2020-01-01"), 4.0)]},
             changeover=(day("2020-01-01"), day("2020-01-01")),
             start=day("2019-01-01"),
             end=day("2021-01-01"),
@@ -358,9 +358,13 @@ class TestChangedTimes:
     END = day("2022-01-01")
     CHANGEOVER = (day("2021-01-01"), day("2021-01-08"))
 
-    def times(self, works: dict[str, list[tuple[pd.Timestamp, pd.Timestamp]]]) -> ChangedTimes:
+    def times(self, change_windows: dict[str, list[tuple[pd.Timestamp, pd.Timestamp]]]) -> ChangedTimes:
         return changed_times(
-            test_wtg="T01", works=at_max_reach(works), changeover=self.CHANGEOVER, start=self.START, end=self.END
+            test_wtg="T01",
+            change_windows=at_max_reach(change_windows),
+            changeover=self.CHANGEOVER,
+            start=self.START,
+            end=self.END,
         )
 
     def test_the_test_turbine_is_changed_over_the_whole_span(self) -> None:
@@ -391,7 +395,7 @@ class TestChangedTimes:
     def test_the_distance_is_a_setting(self) -> None:
         got = changed_times(
             test_wtg="T01",
-            works={"T02": [(day("2021-06-01"), day("2021-06-03"), MAX_REACH_D)]},
+            change_windows={"T02": [(day("2021-06-01"), day("2021-06-03"), MAX_REACH_D)]},
             changeover=self.CHANGEOVER,
             start=self.START,
             end=self.END,
@@ -403,7 +407,7 @@ class TestChangedTimes:
         far = (day("2020-03-01"), day("2020-03-03"))
         got = changed_times(
             test_wtg="T01",
-            works={"T01": [(*self.CHANGEOVER, 0.0)], "T02": [(*far, MAX_REACH_D)]},
+            change_windows={"T01": [(*self.CHANGEOVER, 0.0)], "T02": [(*far, MAX_REACH_D)]},
             changeover=self.CHANGEOVER,
             start=self.START,
             end=self.END,
@@ -413,17 +417,22 @@ class TestChangedTimes:
         assert got == {"T02": (Changed(None, far[1]),)}
 
     def test_the_maximum_reach_reaches_every_turbine(self) -> None:
-        works = {"T02": [(day("2021-06-01"), day("2021-06-03"), MAX_REACH_D)]}
+        change_windows = {"T02": [(day("2021-06-01"), day("2021-06-03"), MAX_REACH_D)]}
         got = changed_times(
-            test_wtg="T01", works=works, changeover=self.CHANGEOVER, start=self.START, end=self.END, layout=LINE
+            test_wtg="T01",
+            change_windows=change_windows,
+            changeover=self.CHANGEOVER,
+            start=self.START,
+            end=self.END,
+            layout=LINE,
         )
         assert got == {"T01": (Changed(None, None),), "T02": (Changed(None, None),)}
 
     def test_a_reach_names_the_turbines_within_it(self) -> None:
-        works = {"T03": [(day("2021-06-01"), day("2021-06-03"), 4.0)]}
+        change_windows = {"T03": [(day("2021-06-01"), day("2021-06-03"), 4.0)]}
         got = changed_times(
             test_wtg="T01",
-            works=works,
+            change_windows=change_windows,
             changeover=self.CHANGEOVER,
             start=self.START,
             end=self.END,
@@ -438,19 +447,24 @@ class TestChangedTimes:
     def test_a_reach_under_the_maximum_needs_the_layout(self) -> None:
         with pytest.raises(ValueError, match="needs the farm layout"):
             changed_times(
-                test_wtg="T01", works={}, changeover=self.CHANGEOVER, start=self.START, end=self.END, test_reach_d=4.0
+                test_wtg="T01",
+                change_windows={},
+                changeover=self.CHANGEOVER,
+                start=self.START,
+                end=self.END,
+                test_reach_d=4.0,
             )
 
     def test_each_window_counts(self) -> None:
-        works = {"T02": [(day("2020-03-01"), day("2020-03-03")), (day("2021-09-01"), day("2021-09-03"))]}
-        assert self.times(works)["T02"] == (Changed(None, day("2020-03-03")), Changed(day("2021-09-01"), None))
+        change_windows = {"T02": [(day("2020-03-01"), day("2020-03-03")), (day("2021-09-01"), day("2021-09-03"))]}
+        assert self.times(change_windows)["T02"] == (Changed(None, day("2020-03-03")), Changed(day("2021-09-01"), None))
 
-    def test_works_outside_the_span_mean_not_changed(self) -> None:
-        works = {
+    def test_change_windows_outside_the_span_mean_not_changed(self) -> None:
+        change_windows = {
             "T02": [(day("2019-06-01"), day("2019-06-03"))],
             "T03": [(self.END, self.END + pd.Timedelta(days=1))],
         }
-        assert self.times(works) == {"T01": (Changed(None, None),)}
+        assert self.times(change_windows) == {"T01": (Changed(None, None),)}
 
     def test_a_change_of_no_length_inside_the_span_counts(self) -> None:
         moment = day("2021-09-01")

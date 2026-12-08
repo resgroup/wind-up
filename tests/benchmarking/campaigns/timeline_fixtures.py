@@ -42,7 +42,7 @@ def staggered_spec(**overrides: object) -> CampaignSpec:
         north_offsets=None,
         rated_power_kw=2300.0,
         analysis_period=None,
-        works={
+        installation_windows={
             "T0": [(utc("2019-06-01"), utc("2019-06-06"))],
             "T6": [(utc("2019-09-01"), utc("2019-09-04"))],
         },

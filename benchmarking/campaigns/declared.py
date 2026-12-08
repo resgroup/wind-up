@@ -124,7 +124,7 @@ def campaign_spec(
     """Return the campaign the composed run measures for ``analysis``.
 
     Its upgraded turbines are the analysis's subjects, with the analysed upgrade's timing and reach.
-    Every upgrade's installation windows are the campaign's works, each at its own upgrade's reach.
+    The campaign's installation windows are every upgrade's, each at its own upgrade's reach.
 
     Raises when the analysis names labels, which the composed run does not read, and when the
     subjects or references are not turbines the campaign can give those roles.
@@ -150,19 +150,19 @@ def campaign_spec(
     )
     check_roles(upgraded=subjects, references=references, excluded=list(excluded), coords=coords)
 
-    works: dict[str, list[Window]] = {}
-    works_reach_d: dict[str, dict[Window, float]] = {}
+    by_turbine: dict[str, list[Window]] = {}
+    window_reach_d: dict[str, dict[Window, float]] = {}
     for declared in upgrades:
         for turbine, windows in declared.installation_windows.items():
-            works.setdefault(turbine, []).extend(windows)
+            by_turbine.setdefault(turbine, []).extend(windows)
             for window in windows:
                 if declared is not upgrade or window in declared.window_reach_d.get(turbine, {}):
-                    works_reach_d.setdefault(turbine, {})[window] = declared.reach_of(turbine, window)
-    works = {turbine: sorted(windows) for turbine, windows in works.items()}
+                    window_reach_d.setdefault(turbine, {})[window] = declared.reach_of(turbine, window)
+    by_turbine = {turbine: sorted(windows) for turbine, windows in by_turbine.items()}
     if isinstance(upgrade.timing, pd.Timestamp):
-        check_works_clear_of(upgrade.timing, works={w: works.get(w, []) for w in subjects})
+        check_windows_clear_of(upgrade.timing, windows={w: by_turbine.get(w, []) for w in subjects})
     elif upgrade.timing is None and len(upgrades) > 1:
-        several = sorted(w for w in subjects if len(works.get(w, [])) > 1)
+        several = sorted(w for w in subjects if len(by_turbine.get(w, [])) > 1)
         if several:
             msg = (
                 f"analysis {analysis.name!r}: {several} have other installation windows besides their "
@@ -180,12 +180,12 @@ def campaign_spec(
         rated_power_kw=rated_power_kw,
         analysis_period=dict(analysis.period) if isinstance(analysis.period, dict) else analysis.period,
         turbine_col=turbine_col,
-        works=works,
+        installation_windows=by_turbine,
         exclusions=list(exclusions),
         operating_state_overrides=list(operating_state_overrides),
         references_declared=bool(analysis.references),
         wake_reach_d=upgrade.wake_reach_d,
-        works_reach_d=works_reach_d,
+        window_reach_d=window_reach_d,
         settling_time=upgrade.settling_time,
     )
 
@@ -208,12 +208,12 @@ def check_roles(
         raise ValueError(msg)
 
 
-def check_works_clear_of(changeover: pd.Timestamp, *, works: Mapping[str, Sequence[Window]]) -> None:
-    """Raise naming the upgraded turbines with a works window over the shared changeover."""
-    over = sorted(w for w, windows in works.items() if any(s < changeover < e for s, e in windows))
+def check_windows_clear_of(changeover: pd.Timestamp, *, windows: Mapping[str, Sequence[Window]]) -> None:
+    """Raise naming the upgraded turbines with an installation window over the shared changeover."""
+    over = sorted(w for w, own in windows.items() if any(s < changeover < e for s, e in own))
     if over:
         msg = (
-            f"{over} have a works window over timing.changeover; with a shared changeover the works "
-            f"table holds a turbine's other works"
+            f"{over} have an installation window over timing.changeover; with a shared changeover the installation "
+            f"windows table holds a turbine's other windows"
         )
         raise ValueError(msg)

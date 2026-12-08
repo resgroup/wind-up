@@ -224,10 +224,17 @@ class BinnedPowerCurveMethod:
         """Answer each analysis with v0's run over its subjects, against its references.
 
         A run that fails for want of data leaves every subject of the analysis unmeasured. Raises when
-        the facts declare north offsets and the options set ``optimize_northing_corrections``.
+        an analysis measures several modifications, or the facts declare north offsets and the options
+        set ``optimize_northing_corrections``.
         """
         for analysis in analyses:
             facts.check(analysis)
+            if len(analysis.changes) != 1:
+                msg = (
+                    f"{self.name} measures one modification; analysis {analysis.name!r} measures "
+                    f"{list(analysis.changes)}"
+                )
+                raise MethodConfigurationError(msg)
         if ROTOR_DIAMETER_COL not in facts.turbines.columns:
             msg = f"{self.name} needs the turbine table's {ROTOR_DIAMETER_COL!r}"
             raise MethodConfigurationError(msg)
@@ -528,7 +535,7 @@ class BinnedPowerCurveMethod:
             within = index[(index >= plan.start) & (index < plan.end)]
             first = _upgrade_first(modification, subjects=subjects, index=within, start=plan.start)
         else:
-            first = plan.works[1]
+            first = plan.changeover[1]
         out_root = Path(self.out_dir) if self.out_dir is not None else Path(tempfile.mkdtemp(prefix="v0_"))
         suffix = "" if len(analysis.report) == 1 else ("_aep" if use_lt_distribution else "_campaign")
         folder = out_root / f"{analysis.name}{suffix}"
@@ -600,7 +607,7 @@ class BinnedPowerCurveMethod:
         else:
             return PrePost(
                 pre_first_dt_utc_start=plan.start,
-                pre_last_dt_utc_start=plan.works[0] - timebase,
+                pre_last_dt_utc_start=plan.changeover[0] - timebase,
                 post_first_dt_utc_start=first,
                 post_last_dt_utc_start=last,
             )
@@ -876,9 +883,9 @@ def _excluded_records(
     """Return a mask over the facts' records of those v0 must leave out.
 
     A record a label or a data issue withholds from the uplift; one whose site state is not valid
-    for uplift; one inside an operating condition; with ``analysis_labels``, a subject's record the
-    analysis's labels leave out; and, from the first upgraded timestamp, a record of a turbine in a
-    spell of neither state of a modification.
+    for uplift; one inside an operating condition whose state is not valid for uplift; with
+    ``analysis_labels``, a subject's record the analysis's labels leave out; and, from the first
+    upgraded timestamp, a record of a turbine in a spell of neither state of a modification.
     """
     records = facts.records
     index = pd.DatetimeIndex(records.index)
@@ -888,11 +895,13 @@ def _excluded_records(
         if UPLIFT in label.withholds:
             exclude |= records[label.column].to_numpy(dtype=bool)
     config = facts.operating_states
+    not_uplift = {name for name, validity in config.validity().items() if not validity.uplift}
     if config.site_state_column is not None:
-        not_uplift = [name for name, validity in config.validity().items() if not validity.uplift]
         exclude |= records[config.site_state_column].isin(not_uplift).to_numpy()
     for change in facts.changes:
-        if change.kind == OPERATING_CONDITION or (change.kind == DATA_ISSUE and UPLIFT in change.withholds):
+        if (change.kind == OPERATING_CONDITION and change.operating_state in not_uplift) or (
+            change.kind == DATA_ISSUE and UPLIFT in change.withholds
+        ):
             for who, a, b in change.declared_windows():
                 exclude |= _in_window(index, a, b) & ((turbines == who) if who is not None else True)
     if analysis_labels:
@@ -980,14 +989,14 @@ def _groups(plans: Mapping[str, AnalysisPlan], *, subjects: Sequence[str]) -> li
         plan = plans.get(subject)
         if plan is None:
             continue
-        key = (plan.start, plan.end, plan.works, frozenset(plan.power_references) - set(subjects))
+        key = (plan.start, plan.end, plan.changeover, frozenset(plan.power_references) - set(subjects))
         groups.setdefault(key, (plan, []))[1].append(subject)
     return list(groups.values())
 
 
 def _plan_label(plan: AnalysisPlan) -> str:
     """Return a plan's span and changeover as text, for the per-reference table."""
-    return f"{plan.start}..{plan.works[0]}..{plan.works[1]}..{plan.end}"
+    return f"{plan.start}..{plan.changeover[0]}..{plan.changeover[1]}..{plan.end}"
 
 
 def _fill_placebos(

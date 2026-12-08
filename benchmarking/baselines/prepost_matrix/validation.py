@@ -61,7 +61,7 @@ ESTIMATORS = ("headline", "forward", "reversal", "lambda")
 # The intended domain the targets are judged on (method.md, Validation).
 DOMAIN_TRAINING_MONTHS = 9.0
 DOMAIN_TRAINING_COVERAGE = 0.5
-# How far under the months a training period's span may fall and still count, the works window it starts after.
+# How far under the months a training period's span may fall and still count, the changeover it starts after.
 DOMAIN_MONTHS_TOLERANCE = 0.5
 DOMAIN_PRE_MONTHS = 12
 DOMAIN_POST_MONTHS = 6
@@ -196,7 +196,7 @@ def turbine_frame(records: list[dict[str, Any]]) -> pd.DataFrame:
                     **_keys(record),
                     **turbine,
                     "truth": np.nan if turbine.get("truth") is None else turbine["truth"],
-                    "season": season(plan["works"][1]) if "works" in plan else None,
+                    "season": season(plan["changeover"][1]) if "changeover" in plan else None,
                     "post_days": plan.get("post_days", np.nan),
                     "rare_share_after": rare / (rare + usable) if rare is not None and usable else np.nan,
                     "in_domain": _row_in_domain(turbine, record),

@@ -172,8 +172,8 @@ class TestChangedUpwind:
 def _far_spec() -> CampaignSpec:
     """The staggered campaign with T5 also worked far before T0's changeover."""
     spec = staggered_spec()
-    works = {**spec.works, "T5": [(utc("2018-03-01"), utc("2018-03-05"))]}
-    return dataclasses.replace(spec, works=works)
+    windows = {**spec.installation_windows, "T5": [(utc("2018-03-01"), utc("2018-03-05"))]}
+    return dataclasses.replace(spec, installation_windows=windows)
 
 
 class TestAFarChange:
@@ -195,7 +195,7 @@ class TestToggle:
         plan = _plan(scada)
         spec = dataclasses.replace(
             staggered_spec(),
-            upgrade_timing=ToggleSchedule(period=pd.Timedelta(days=2), start=plan.works[1]),
+            upgrade_timing=ToggleSchedule(period=pd.Timedelta(days=2), start=plan.changeover[1]),
             analysis_period=(plan.start, plan.end),
         )
         prepost = _row(_screen(scada), "T1")

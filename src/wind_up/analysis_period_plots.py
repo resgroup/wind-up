@@ -1,4 +1,4 @@
-"""Draw one test turbine's analysis timeline: every turbine's data, works and exclusions, and the span over them."""
+"""Draw one test turbine's analysis timeline: every turbine's data, change windows and exclusions, and its span."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ _ROLE_WORDS = {
     "waking_only": "waking only",
 }
 _DATA_COLOUR = "0.85"
-_WORKS_COLOUR = "C3"
+_CHANGE_COLOUR = "C3"
 _EXCLUSION_COLOUR = "0.6"
 _BEFORE_COLOUR = "C0"
 _AFTER_COLOUR = "C1"
@@ -51,7 +51,7 @@ def plot_analysis_timeline(
     turbine: str,
     *,
     layout: Layout,
-    works: Mapping[str, Sequence[Window]],
+    change_windows: Mapping[str, Sequence[Window]],
     exclusions: Sequence[Exclusion],
     extents: Mapping[str, Window],
     plan: AnalysisPlan | None,
@@ -61,13 +61,13 @@ def plot_analysis_timeline(
     """Draw ``turbine``'s analysis timeline and return the figure.
 
     One row per turbine, the test turbine first and the rest nearest first: its first to last record valid
-    for uplift, its works windows and its own exclusions. Farm-wide exclusions span every row. With a ``plan`` the
+    for uplift, its change windows and its own exclusions. Farm-wide exclusions span every row. With a ``plan`` the
     before and after periods are shaded and each row is labelled with its role; without one the
     title gives ``reason``.
 
     :param turbine: the test turbine
     :param layout: every turbine, rotor diameters included
-    :param works: works windows per turbine
+    :param change_windows: change windows per turbine
     :param exclusions: ``(turbine, start, end)``, turbine None for farm-wide
     :param extents: each turbine's first to last record valid for uplift
     :param plan: the chosen plan, or None when none could be chosen
@@ -85,9 +85,9 @@ def plot_analysis_timeline(
         if extent is not None:
             ax.broken_barh([_span(*extent)], (y - _ROW_HEIGHT / 2, _ROW_HEIGHT), facecolors=_DATA_COLOUR)
         ax.broken_barh(
-            [_span(w0, w1) for w0, w1 in works.get(name, [])],
+            [_span(w0, w1) for w0, w1 in change_windows.get(name, [])],
             (y - _ROW_HEIGHT / 2, _ROW_HEIGHT),
-            facecolors=_WORKS_COLOUR,
+            facecolors=_CHANGE_COLOUR,
         )
         own = [_span(s, e) for who, s, e in exclusions if who == name]
         ax.broken_barh(
@@ -159,7 +159,7 @@ def _title(turbine: str, *, plan: AnalysisPlan | None, reason: str) -> str:
 def _legend_handles(*, planned: bool) -> list[Patch]:
     handles = [
         Patch(facecolor=_DATA_COLOUR, label="first to last record valid for uplift"),
-        Patch(facecolor=_WORKS_COLOUR, label="works"),
+        Patch(facecolor=_CHANGE_COLOUR, label="change"),
         Patch(facecolor="none", edgecolor=_EXCLUSION_COLOUR, hatch="///", label="exclusion"),
     ]
     if planned:

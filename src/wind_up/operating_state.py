@@ -113,7 +113,8 @@ GENERIC_STATES: dict[str, StateValidity] = {
 class OperatingStateConfig:
     """A site's operating-state declaration.
 
-    :param site_state_column: the column holding the caller's per-record site state; NaN is none
+    :param site_state_column: the column holding the caller's per-record site state; NaN is none. Not
+        needed when only operating conditions take the site states
     :param site_states: the validity of each site state; generic state names are reserved
     :param parked_pitch_above_deg: pitch above this is a parked rotor
     :param parked_pitch_below_deg: pitch below this is a parked rotor; at most one of the two is set
@@ -125,13 +126,10 @@ class OperatingStateConfig:
     parked_pitch_below_deg: float | None = None
 
     def __post_init__(self) -> None:
-        """Reject generic names in ``site_states``, site states without a column, and two parked-pitch rules."""
+        """Reject generic names in ``site_states`` and two parked-pitch rules."""
         generic = sorted(set(self.site_states) & set(GENERIC_STATES))
         if generic:
             msg = f"the site states may not redefine the generic states {generic}"
-            raise ValueError(msg)
-        if self.site_states and self.site_state_column is None:
-            msg = "site states need a site_state_column to read them from"
             raise ValueError(msg)
         if self.parked_pitch_above_deg is not None and self.parked_pitch_below_deg is not None:
             msg = "set at most one of parked_pitch_above_deg and parked_pitch_below_deg"

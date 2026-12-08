@@ -261,7 +261,7 @@ class TestSubjectRecordsFromTheFacts:
     def test_the_timing_is_the_end_of_the_changeover(self) -> None:
         records = self._records()
         assert records.timing == ff.at(3)
-        assert records.works == (ff.at(3), ff.at(3))
+        assert records.changeover == (ff.at(3), ff.at(3))
         assert records.mode == "prepost"
 
     def test_records_inside_an_installation_window_are_not_valid(self) -> None:

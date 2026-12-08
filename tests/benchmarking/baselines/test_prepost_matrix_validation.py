@@ -126,7 +126,7 @@ def _records(n_seeds: int = 6) -> list[dict[str, Any]]:
                             "sigma": 0.01,
                         }
                     ],
-                    "plans": {"T01": {"works": ["2020-07-01", "2020-07-02"], "post_days": 180.0}},
+                    "plans": {"T01": {"changeover": ["2020-07-01", "2020-07-02"], "post_days": 180.0}},
                     "record_losses": {
                         "T01": [
                             {"reason": "usable", "hours_after": 900.0},
@@ -219,7 +219,7 @@ def test_season_within_a_campaign_removes_each_campaigns_own_error() -> None:
             offset = 0.01 * record["seed_index"] + (0.004 if month == "04" else 0.0)
             shifted["season_shift"] = shift
             shifted["turbines"][0]["estimate"] = shifted["turbines"][0]["truth"] + offset
-            shifted["plans"]["T01"]["works"] = [f"2020-{month}-01", f"2020-{month}-02"]
+            shifted["plans"]["T01"]["changeover"] = [f"2020-{month}-01", f"2020-{month}-02"]
             records.append(shifted)
     dep = validation_tables(records)["iii_dependence"]
     within = dep[(dep["axis"] == "season_within") & (dep["estimator"] == "headline")].set_index("value")

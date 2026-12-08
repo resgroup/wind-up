@@ -2,7 +2,7 @@
 
 Time is measured in records valid for uplift: a side's length is the test turbine's valid time on that
 side. A power reference must be valid for uplift over at least ``reference_share`` of the test turbine's
-records valid for uplift in the span, and have no works window inside it. A chosen span has at least
+records valid for uplift in the span, and have no change window inside it. A chosen span has at least
 ``min_references`` of them. Among the candidate spans, the pool rule comes first, then the shorter side,
 then post, then pre, then how many power references there are and how far the furthest is.
 
@@ -80,14 +80,14 @@ class AnalysisPlan:
     :param turbine: the test turbine
     :param start: the span's start
     :param end: the span's end, exclusive
-    :param works: the test turbine's works window; no length for a shared changeover
-    :param pre: the test turbine's time valid for uplift before the works window
-    :param post: the test turbine's time valid for uplift after the works window
+    :param changeover: the test turbine's changeover ``[start, end)``; no length for a shared changeover
+    :param pre: the test turbine's time valid for uplift before the changeover
+    :param post: the test turbine's time valid for uplift after the changeover
     :param power_references: best-ranked first, then any forced in
     :param reserves: further eligible turbines within the distance limit, best-ranked first
     :param waking_only: every other turbine that is not a power reference, with the reason
     :param distances_d: every other turbine's distance, in the test turbine's rotor diameters
-    :param forced: declared references used although their works overlap the span
+    :param forced: declared references used although their change windows overlap the span
     :param declared: the span was declared rather than chosen
     :param pool_rule_met: whether the pool rule holds over the span
     :param pool_rule_reason: why it does not; empty when it does
@@ -99,7 +99,7 @@ class AnalysisPlan:
     turbine: str
     start: pd.Timestamp
     end: pd.Timestamp
-    works: Window
+    changeover: Window
     pre: pd.Timedelta
     post: pd.Timedelta
     power_references: tuple[str, ...]
@@ -120,20 +120,20 @@ class AnalysisPlan:
 
     @property
     def before(self) -> Window:
-        """The before period: the span's start to the start of the works window."""
-        return (self.start, self.works[0])
+        """The before period: the span's start to the start of the changeover."""
+        return (self.start, self.changeover[0])
 
     @property
     def after(self) -> Window:
-        """The after period: the end of the works window to the span's end."""
-        return (self.works[1], self.end)
+        """The after period: the end of the changeover to the span's end."""
+        return (self.changeover[1], self.end)
 
     def table(self) -> pd.DataFrame:
         """One row per other turbine, nearest first, with :data:`TABLE_COLUMNS`."""
         rows = []
         for other, distance in sorted(self.distances_d.items(), key=lambda item: (item[1], item[0])):
             if other in self.forced:
-                role, reason = "forced", "declared reference; its works overlap the span"
+                role, reason = "forced", "declared reference; its change windows overlap the span"
             elif other in self.power_references:
                 role, reason = "power_reference", ""
             elif other in self.reserves:
@@ -155,7 +155,7 @@ class AnalysisPlan:
         return {
             "start": str(self.start),
             "end": str(self.end),
-            "works": [str(self.works[0]), str(self.works[1])],
+            "changeover": [str(self.changeover[0]), str(self.changeover[1])],
             "pre_days": round(self.pre / pd.Timedelta(days=1), 2),
             "post_days": round(self.post / pd.Timedelta(days=1), 2),
             "declared": self.declared,
@@ -233,19 +233,19 @@ class _Timeline:
         layout: Layout,
         *,
         turbine: str,
-        works: Mapping[str, Sequence[Window]],
+        change_windows: Mapping[str, Sequence[Window]],
         valid: pd.DataFrame,
         candidates: Sequence[str],
         settings: PlanSettings,
     ) -> None:
-        if len(works.get(turbine, [])) != 1:
-            msg = f"{turbine} needs exactly one works window to plan its span"
+        if len(change_windows.get(turbine, [])) != 1:
+            msg = f"{turbine} needs exactly one changeover to plan its span"
             raise ValueError(msg)
         self.layout = layout
         self.turbine = turbine
-        self.works = works
+        self.change_windows = change_windows
         self.settings = settings
-        self.a, self.b = works[turbine][0]
+        self.a, self.b = change_windows[turbine][0]
         self.index = pd.DatetimeIndex(valid.index)
         self.timebase = _timebase(self.index)
         self.extents = valid_extents(valid)
@@ -287,8 +287,8 @@ class _Timeline:
     def within(self, other: str) -> bool:
         return self.distances_d[other] <= self.settings.max_reference_distance_d
 
-    def overlapping_works(self, other: str, *, start: pd.Timestamp, end: pd.Timestamp) -> Window | None:
-        return next(((w0, w1) for w0, w1 in self.works.get(other, []) if w0 < end and w1 > start), None)
+    def overlapping_change(self, other: str, *, start: pd.Timestamp, end: pd.Timestamp) -> Window | None:
+        return next(((w0, w1) for w0, w1 in self.change_windows.get(other, []) if w0 < end and w1 > start), None)
 
     def position(self, stamp: pd.Timestamp) -> int:
         return int(self.index.searchsorted(stamp, side="left"))
@@ -315,16 +315,16 @@ class _Timeline:
 
     def eligible(self, other: str, *, start: pd.Timestamp, end: pd.Timestamp) -> bool:
         return (
-            self.has_data(other, start=start, end=end) and self.overlapping_works(other, start=start, end=end) is None
+            self.has_data(other, start=start, end=end) and self.overlapping_change(other, start=start, end=end) is None
         )
 
     def why_not(self, other: str, *, start: pd.Timestamp, end: pd.Timestamp) -> str:
         """Why ``other`` is not eligible over ``[start, end)``, or its distance when that is the reason."""
         if other not in self.ranked:
             return "not offered as a reference"
-        clash = self.overlapping_works(other, start=start, end=end)
+        clash = self.overlapping_change(other, start=start, end=end)
         if clash is not None:
-            return f"works {_day(clash[0])}..{_day(clash[1] - pd.Timedelta(days=1))} overlap the span"
+            return f"change window {_day(clash[0])}..{_day(clash[1] - pd.Timedelta(days=1))} overlaps the span"
         if not self.has_data(other, start=start, end=end):
             share = self.valid_share(other, start=start, end=end)
             return (
@@ -372,7 +372,7 @@ class _Timeline:
     def edges(self) -> tuple[list[pd.Timestamp], list[pd.Timestamp]]:
         """Return the candidate starts and ends the search runs over.
 
-        Besides the caps, the works windows and the valid extents, these are the starts and ends at which a
+        Besides the caps, the change windows and the valid extents, these are the starts and ends at which a
         candidate's valid share crosses ``reference_share`` against each of the other edges.
         """
         starts, ends = self.timeline_edges()
@@ -417,12 +417,12 @@ class _Timeline:
         return self.index[position] if position < len(self.index) else self.index[-1] + self.timebase
 
     def timeline_edges(self) -> tuple[list[pd.Timestamp], list[pd.Timestamp]]:
-        """Return the starts and ends set by the caps, the works windows and the valid extents."""
+        """Return the starts and ends set by the caps, the change windows and the valid extents."""
         first, last = self.extents[self.turbine]
         starts = {first, self.a - self.settings.pre_cap, self.reach(self.settings.pre_cap, before=True)}
         ends = {last, self.b + self.settings.side_cap, self.reach(self.settings.side_cap, before=False)}
         for other in self.ranked:
-            for w0, w1 in self.works.get(other, []):
+            for w0, w1 in self.change_windows.get(other, []):
                 if w1 <= self.a:
                     starts.add(w1)
                 if w0 >= self.b:
@@ -439,7 +439,7 @@ class _Timeline:
         )
 
     def reach(self, length: pd.Timedelta, *, before: bool) -> pd.Timestamp:
-        """Return the nearest edge giving the test turbine ``length`` of valid time before the works window, or after.
+        """Return the nearest edge giving the test turbine ``length`` of valid time before the changeover, or after.
 
         The record's first or last edge when no edge gives that much.
         """
@@ -494,41 +494,41 @@ def plan_analysis(
     layout: Layout,
     *,
     turbine: str,
-    works: Mapping[str, Sequence[Window]],
+    change_windows: Mapping[str, Sequence[Window]],
     valid: pd.DataFrame,
     candidates: Sequence[str],
     span: Window | None = None,
-    allow_works_overlap: Sequence[str] = (),
+    allow_change_overlap: Sequence[str] = (),
     settings: PlanSettings = DEFAULT_PLAN_SETTINGS,
 ) -> AnalysisPlan:
     """Choose ``turbine``'s span and power references, or use the declared ``span``.
 
     :param layout: every turbine, rotor diameters included
     :param turbine: the test turbine
-    :param works: works windows per turbine; the test turbine has exactly one, ``(c, c)`` for a
-        shared changeover ``c``
+    :param change_windows: change windows per turbine; the test turbine has exactly one, its changeover,
+        ``(c, c)`` for a shared changeover ``c``
     :param valid: timestamps x turbines, True where a record is valid for uplift, on every timestamp of the
         record; a turbine with no column has no valid record
     :param candidates: the turbines that may be power references
-    :param span: a declared span, used as given; it must bracket the works window
-    :param allow_works_overlap: declared references to use as power references over a declared ``span``
-        even when their works overlap it; they are the plan's ``forced``
+    :param span: a declared span, used as given; it must bracket the changeover
+    :param allow_change_overlap: declared references to use as power references over a declared ``span``
+        even when their change windows overlap it; they are the plan's ``forced``
     :param settings: how spans and references are chosen
     :raises ValueError: when no span gives both sides ``settings.min_side`` with at least one power
-        reference, a declared span does not bracket the works window, or it has no power reference
+        reference, a declared span does not bracket the changeover, or it has no power reference
     """
     timeline = _Timeline(
         layout,
         turbine=turbine,
-        works=works,
+        change_windows=change_windows,
         valid=valid,
         candidates=candidates,
         settings=settings,
     )
     if span is not None and not (span[0] < timeline.a and span[1] > timeline.b):
         msg = (
-            f"{turbine}: the declared span {span[0]}..{span[1]} does not bracket the works window "
-            f"{timeline.a}..{timeline.b}; it must start before the works and end after them"
+            f"{turbine}: the declared span {span[0]}..{span[1]} does not bracket the changeover "
+            f"{timeline.a}..{timeline.b}; it must start before the changeover and end after it"
         )
         raise ValueError(msg)
     option = timeline.choose() if span is None else timeline.evaluate(*span)
@@ -537,11 +537,11 @@ def plan_analysis(
     if span is not None:
         forced_in = tuple(
             r
-            for r in allow_works_overlap
+            for r in allow_change_overlap
             if r in timeline.distances_d
             and r not in option.references
             and timeline.has_data(r, start=start, end=end)
-            and timeline.overlapping_works(r, start=start, end=end) is not None
+            and timeline.overlapping_change(r, start=start, end=end) is not None
         )
     references = (*option.references, *forced_in)
     if not references:
@@ -563,7 +563,7 @@ def plan_analysis(
         turbine=turbine,
         start=start,
         end=end,
-        works=(timeline.a, timeline.b),
+        changeover=(timeline.a, timeline.b),
         pre=option.pre,
         post=option.post,
         power_references=references,
@@ -585,7 +585,7 @@ def plan_toggle(
     *,
     turbine: str,
     span: Window,
-    works: Mapping[str, Sequence[Window]],
+    change_windows: Mapping[str, Sequence[Window]],
     valid: pd.DataFrame,
     candidates: Sequence[str],
     settings: PlanSettings = DEFAULT_PLAN_SETTINGS,
@@ -594,13 +594,13 @@ def plan_toggle(
     """Return a toggled turbine's plan over its toggle ``span``: every eligible candidate is a power reference.
 
     The span is used as given. There is no search, no cut to ``settings.k`` and no pool rule; ``min_side``
-    does not apply. The plan's works window is the span's start, its ``pre`` none and its ``post`` the
+    does not apply. The plan's changeover is the span's start, its ``pre`` none and its ``post`` the
     turbine's time valid for uplift over the span.
 
     :param layout: every turbine, rotor diameters included
     :param turbine: the toggled turbine
     :param span: ``[start, end)`` of its toggle phase
-    :param works: every other turbine's works windows; a candidate with one inside the span is not eligible
+    :param change_windows: every other turbine's change windows; a candidate with one inside the span is not eligible
     :param valid: timestamps x turbines, True where a record is valid for uplift
     :param candidates: the turbines that may be power references
     :param settings: the reference share, distance limit and ranking
@@ -612,7 +612,7 @@ def plan_toggle(
     timeline = _Timeline(
         layout,
         turbine=turbine,
-        works={**works, turbine: [(start, start)]},
+        change_windows={**change_windows, turbine: [(start, start)]},
         valid=valid,
         candidates=candidates,
         settings=settings,
@@ -634,7 +634,7 @@ def plan_toggle(
         turbine=turbine,
         start=start,
         end=end,
-        works=(start, start),
+        changeover=(start, start),
         pre=pd.Timedelta(0),
         post=post,
         power_references=references,

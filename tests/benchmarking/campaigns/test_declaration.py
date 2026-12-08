@@ -184,7 +184,7 @@ def staggered(**overrides: object) -> SyntheticCampaign:
         "north_offsets": None,
         "rated_power_kw": 2300.0,
         "analysis_period": None,
-        "works": {
+        "installation_windows": {
             "T1": [(utc("2020-03-01"), utc("2020-03-06"))],
             "T2": [(utc("2020-05-01"), utc("2020-05-04"))],
             "T3": [(utc("2020-06-10"), utc("2020-06-12"))],
@@ -203,18 +203,18 @@ def hours(start: str, end: str) -> pd.DatetimeIndex:
 
 
 class TestTheTimeline:
-    def test_each_turbines_changeover_is_its_works_end(self) -> None:
+    def test_each_turbines_changeover_is_its_installation_end(self) -> None:
         spec = staggered().spec()
         assert spec.timing_for("T1") == utc("2020-03-06")
         assert spec.timing_for("T2") == utc("2020-05-04")
 
-    def test_treatment_starts_at_the_first_works_end(self) -> None:
+    def test_treatment_starts_at_the_first_installation_end(self) -> None:
         assert staggered().spec().treatment_start == utc("2020-03-06")
 
     def test_the_mode_is_prepost_without_a_shared_changeover(self) -> None:
         assert staggered().spec().mode == "prepost"
 
-    def test_changeovers_are_each_works_end_for_every_turbine(self) -> None:
+    def test_changeovers_are_each_installation_end_for_every_turbine(self) -> None:
         assert staggered().spec().changeovers() == {
             "T1": [utc("2020-03-06")],
             "T2": [utc("2020-05-04")],
@@ -229,21 +229,21 @@ class TestTheTimeline:
         schedule = ToggleSchedule(period=pd.Timedelta(hours=4), start=CHANGEOVER)
         assert campaign(upgrade_timing=schedule).spec().changeovers() == {}
 
-    def test_the_works_window_of_a_shared_changeover_has_no_length(self) -> None:
-        assert campaign().spec().works_window("T1") == (CHANGEOVER, CHANGEOVER)
+    def test_the_changeover_window_of_a_shared_changeover_has_no_length(self) -> None:
+        assert campaign().spec().changeover_window("T1") == (CHANGEOVER, CHANGEOVER)
 
-    def test_the_works_window_of_a_staggered_turbine_is_its_own(self) -> None:
-        assert staggered().spec().works_window("T2") == (utc("2020-05-01"), utc("2020-05-04"))
+    def test_the_changeover_window_of_a_staggered_turbine_is_its_own(self) -> None:
+        assert staggered().spec().changeover_window("T2") == (utc("2020-05-01"), utc("2020-05-04"))
 
-    def test_an_analysed_turbine_needs_exactly_one_works_window(self) -> None:
-        works = {"T1": [], "T2": [(utc("2020-05-01"), utc("2020-05-04"))]}
+    def test_an_analysed_turbine_needs_exactly_one_installation_window(self) -> None:
+        windows = {"T1": [], "T2": [(utc("2020-05-01"), utc("2020-05-04"))]}
         with pytest.raises(ValueError, match="T1"):
-            staggered(works=works).spec()
+            staggered(installation_windows=windows).spec()
 
     def test_a_toggle_campaign_needs_one_declared_period(self) -> None:
         schedule = ToggleSchedule(period=pd.Timedelta(days=14), start=CHANGEOVER)
         with pytest.raises(ValueError, match="analysis_period"):
-            staggered(upgrade_timing=schedule, works={}).spec()
+            staggered(upgrade_timing=schedule, installation_windows={}).spec()
 
 
 class TestThePeriod:
@@ -268,7 +268,7 @@ class TestThePeriod:
 
 
 class TestTheMasks:
-    def test_a_turbines_own_works_are_masked(self) -> None:
+    def test_a_turbines_own_installation_windows_are_masked(self) -> None:
         index = hours("2020-03-05", "2020-03-07")
         mask = staggered().spec().usable_mask("T1", index)
         assert not mask[index < utc("2020-03-06")].any()
@@ -302,11 +302,11 @@ class TestTheMasks:
         assert not spec.excluded_mask("T1", index).any()
 
 
-def test_generate_injects_each_turbine_from_its_works_end() -> None:
+def test_generate_injects_each_turbine_from_its_installation_end() -> None:
     declared = staggered(changes=[ConstantCpChange(delta=0.05)], analysis_period=PERIOD)
     dataset = declared.generate(scada())
     for wtg in ("T1", "T2"):
-        start = declared.works[wtg][0][1]
+        start = declared.installation_windows[wtg][0][1]
         syn = dataset.synthetic_df[dataset.synthetic_df[HOT_COLUMNS.turbine] == wtg]
         orig = dataset.original_df[dataset.original_df[HOT_COLUMNS.turbine] == wtg]
         changed = syn[HOT_COLUMNS.active_power].to_numpy() != orig[HOT_COLUMNS.active_power].to_numpy()
@@ -322,5 +322,5 @@ def test_generate_keeps_the_whole_frame_without_a_period() -> None:
 def test_the_spec_carries_the_timeline() -> None:
     declared = staggered()
     spec = declared.spec()
-    assert spec.works == declared.works
+    assert spec.installation_windows == declared.installation_windows
     assert spec.exclusions == declared.exclusions

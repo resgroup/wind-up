@@ -131,6 +131,12 @@ class TestOptions:
         with pytest.raises(MethodConfigurationError, match="ws_bin_width"):
             _config(method, ff.facts(), _analysis(), use_lt_distribution=False)
 
+    def test_an_analysis_of_two_modifications_is_refused(self, tmp_path: Path) -> None:
+        """Without this the run answers NaN with a warning, which a script that reads no warnings misses."""
+        facts = ff.facts(changes=[ff.permanent(), ff.permanent("tune", turbines=("T1",))])
+        with pytest.raises(MethodConfigurationError, match="measures one modification"):
+            _method(tmp_path).estimate(facts, [_analysis(changes=["blades", "tune"])])
+
     def test_declared_north_offsets_and_v0s_own_optimiser_together_are_refused(self, tmp_path: Path) -> None:
         method = _method(tmp_path, options={**OPTIONS, "optimize_northing_corrections": True})
         facts = ff.facts(north_offsets=[("T1", ff.at(0), 3.0)])
@@ -405,6 +411,15 @@ class TestExcludedRecords:
         facts = ff.facts(changes=[ff.permanent(), condition])
         excluded = self._excluded(facts, _analysis())
         assert excluded.groupby(level=1).sum().to_dict() == {"T1": 0, "T2": 6, "T3": 0, "T4": 0}
+
+    def test_an_operating_condition_valid_for_uplift_excludes_nothing(self) -> None:
+        """The planner counts such records valid, so v0 must keep them too."""
+        config = OperatingStateConfig(
+            site_states={"low noise": StateValidity(northing=True, waking="waking", uplift=True)}
+        )
+        condition = ff.condition(turbines=["T2"], timing=(ff.at(1), ff.at(2)), state="low noise")
+        facts = ff.facts(operating_states=config, changes=[ff.permanent(), condition])
+        assert not self._excluded(facts, _analysis()).any()
 
     def test_a_site_state_not_valid_for_uplift_excludes_its_records(self) -> None:
         frame = ff.records()

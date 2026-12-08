@@ -336,7 +336,7 @@ the training-period swap and adds `predicted` and `training_period` (its `uplift
 ratio before the reversal and reference corrections; a toggle's `baseline` is the strict off-blocks,
 not the lenient training rows the fit used, documented rather than fixed while the toggle leg is due
 to change); a cell at a K outside the cost table costs as its site's nearest K, a site outside it as
-the dearest known; a declared span must bracket the works window; `add_waking_scenarios` refuses
+the dearest known; a declared span must bracket the changeover; `add_waking_scenarios` refuses
 directions built from another frame before labelling anything. Left for a server run to judge, since
 each changes cost or behaviour on real data: the campaign screen cache never hits (its key carries
 the test turbine's own changed interval and the frame's extent, so `hot_tuneup` screens nine times);

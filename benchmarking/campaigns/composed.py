@@ -100,7 +100,7 @@ Laid out by the parts and steps of wind-up's method (docs/v1/method.md).
 - `{CAMPAIGN_DIRNAME}/`: part B, the campaign for each test turbine. `per_turbine.csv` is its headline
   uplift (step 10).
   - `{stages.PERIODS}/`: step 7, each test turbine's before and after periods, or why it is not analysed,
-    and its timeline over every turbine's data, works and exclusions.
+    and its timeline over every turbine's data, change windows and exclusions.
   - `{stages.CANDIDATES}/`: step 8, every other turbine ranked by distance for each test turbine, with
     its role (power reference, reserve or waking only), the reason, and any warning of an undeclared
     change inside the periods.

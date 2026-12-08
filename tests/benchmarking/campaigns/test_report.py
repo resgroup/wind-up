@@ -244,8 +244,8 @@ class TestPeriodsAndCandidates:
         plan = report.plans["T0"]
         row = periods.set_index("test_wtg").loc["T0"]
         assert pd.Timestamp(row["before_start"]) == plan.start
-        assert pd.Timestamp(row["before_end"]) == plan.works[0]
-        assert pd.Timestamp(row["after_start"]) == plan.works[1]
+        assert pd.Timestamp(row["before_end"]) == plan.changeover[0]
+        assert pd.Timestamp(row["after_start"]) == plan.changeover[1]
         assert pd.Timestamp(row["after_end"]) == plan.end
         assert row["before_days"] == pytest.approx(plan.pre / pd.Timedelta(days=1), abs=0.01)
         assert bool(row["pool_rule_met"]) is True
@@ -287,7 +287,7 @@ class TestPeriodsAndCandidates:
     def test_a_possible_undeclared_change_is_a_warning_against_the_turbine(self, tmp_path: Path) -> None:
         report = self.planned_report()
         plan = report.plans["T0"]
-        inside = plan.start + (plan.works[0] - plan.start) / 2
+        inside = plan.start + (plan.changeover[0] - plan.start) / 2
         report = self.planned_report(possible_changes={"T0": [inside], plan.power_references[0]: [inside]})
         write_report(report, out_dir=tmp_path)
         periods = pd.read_csv(tmp_path / "07_periods" / "periods.csv").set_index("test_wtg")

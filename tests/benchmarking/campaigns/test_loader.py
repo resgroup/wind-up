@@ -398,7 +398,7 @@ class TestNamesThatBecomeDirectories:
             load_declaration(path)
 
 
-WORKS_CSV = """Turbine,First date of AeroUp works,Last date of AeroUp works
+WINDOWS_CSV = """Turbine,First date of AeroUp works,Last date of AeroUp works
 T01,2018-01-10,2018-01-12
 T02,2018-06-01,2018-06-01
 T02,2018-09-01,2018-09-03
@@ -411,7 +411,7 @@ data:
   scada: scada.parquet
   schema: hill_of_towie
   turbines: turbines.csv
-  works: works.csv
+  installation_windows: installation_windows.csv
 
 turbines:
   upgraded: [T01]
@@ -429,9 +429,9 @@ exclusions:
 """
 
 
-def load_staggered(tmp_path: Path, yaml_text: str = STAGGERED, works: str = WORKS_CSV):  # noqa: ANN201
-    """Write a works table beside the declaration, then load it."""
-    (tmp_path / "works.csv").write_text(works)
+def load_staggered(tmp_path: Path, yaml_text: str = STAGGERED, windows: str = WINDOWS_CSV):  # noqa: ANN201
+    """Write an installation windows table beside the declaration, then load it."""
+    (tmp_path / "installation_windows.csv").write_text(windows)
     return load(tmp_path, yaml_text)
 
 
@@ -439,61 +439,65 @@ def utc(text: str) -> pd.Timestamp:
     return pd.Timestamp(text, tz="UTC")
 
 
-class TestTheWorksTable:
-    def test_a_works_window_covers_whole_days(self, tmp_path: Path) -> None:
-        assert load_staggered(tmp_path).spec.works["T01"] == [(utc("2018-01-10"), utc("2018-01-13"))]
+class TestTheInstallationWindowsTable:
+    def test_an_installation_window_covers_whole_days(self, tmp_path: Path) -> None:
+        assert load_staggered(tmp_path).spec.installation_windows["T01"] == [(utc("2018-01-10"), utc("2018-01-13"))]
 
     def test_a_turbine_may_have_several_windows(self, tmp_path: Path) -> None:
-        assert load_staggered(tmp_path).spec.works["T02"] == [
+        assert load_staggered(tmp_path).spec.installation_windows["T02"] == [
             (utc("2018-06-01"), utc("2018-06-02")),
             (utc("2018-09-01"), utc("2018-09-04")),
         ]
 
     @pytest.mark.parametrize(("first", "last"), [("2018/01/10", "2018/01/12"), ("2018-1-10", "2018-1-12")])
     def test_a_date_spelled_another_way_still_covers_whole_days(self, tmp_path: Path, first: str, last: str) -> None:
-        works = WORKS_CSV.replace("T01,2018-01-10,2018-01-12", f"T01,{first},{last}")
-        assert load_staggered(tmp_path, works=works).spec.works["T01"] == [(utc("2018-01-10"), utc("2018-01-13"))]
+        windows = WINDOWS_CSV.replace("T01,2018-01-10,2018-01-12", f"T01,{first},{last}")
+        assert load_staggered(tmp_path, windows=windows).spec.installation_windows["T01"] == [
+            (utc("2018-01-10"), utc("2018-01-13"))
+        ]
 
     def test_a_time_of_day_is_an_exact_instant_end_exclusive(self, tmp_path: Path) -> None:
-        works = WORKS_CSV.replace("T01,2018-01-10,2018-01-12", "T01,2018-01-10T07:00:00Z,2018-01-10T18:00:00Z")
-        spec = load_staggered(tmp_path, works=works).spec
-        assert spec.works["T01"] == [(utc("2018-01-10 07:00"), utc("2018-01-10 18:00"))]
+        windows = WINDOWS_CSV.replace("T01,2018-01-10,2018-01-12", "T01,2018-01-10T07:00:00Z,2018-01-10T18:00:00Z")
+        spec = load_staggered(tmp_path, windows=windows).spec
+        assert spec.installation_windows["T01"] == [(utc("2018-01-10 07:00"), utc("2018-01-10 18:00"))]
         assert spec.timing_for("T01") == utc("2018-01-10 18:00")
 
     def test_a_time_of_day_without_a_zone_is_utc_and_with_one_is_converted(self, tmp_path: Path) -> None:
-        works = WORKS_CSV.replace("T01,2018-01-10,2018-01-12", "T01,2018-01-10 07:00,2018-01-10T19:00:00+01:00")
-        assert load_staggered(tmp_path, works=works).spec.works["T01"] == [
+        windows = WINDOWS_CSV.replace("T01,2018-01-10,2018-01-12", "T01,2018-01-10 07:00,2018-01-10T19:00:00+01:00")
+        assert load_staggered(tmp_path, windows=windows).spec.installation_windows["T01"] == [
             (utc("2018-01-10 07:00"), utc("2018-01-10 18:00"))
         ]
 
     def test_a_date_and_a_time_of_day_may_be_mixed(self, tmp_path: Path) -> None:
-        works = WORKS_CSV.replace("T01,2018-01-10,2018-01-12", "T01,2018-01-10,2018-01-12T12:00:00Z")
-        assert load_staggered(tmp_path, works=works).spec.works["T01"] == [(utc("2018-01-10"), utc("2018-01-12 12:00"))]
+        windows = WINDOWS_CSV.replace("T01,2018-01-10,2018-01-12", "T01,2018-01-10,2018-01-12T12:00:00Z")
+        assert load_staggered(tmp_path, windows=windows).spec.installation_windows["T01"] == [
+            (utc("2018-01-10"), utc("2018-01-12 12:00"))
+        ]
 
     def test_a_timed_window_ending_at_its_start_is_rejected(self, tmp_path: Path) -> None:
-        works = WORKS_CSV.replace("T01,2018-01-10,2018-01-12", "T01,2018-01-10T07:00:00Z,2018-01-10T07:00:00Z")
+        windows = WINDOWS_CSV.replace("T01,2018-01-10,2018-01-12", "T01,2018-01-10T07:00:00Z,2018-01-10T07:00:00Z")
         with pytest.raises(ValueError, match="T01"):
-            load_staggered(tmp_path, works=works)
+            load_staggered(tmp_path, windows=windows)
 
     def test_a_timed_window_ending_at_the_shared_changeover_is_not_over_it(self, tmp_path: Path) -> None:
         text = STAGGERED.replace("mode: prepost", "mode: prepost\n  changeover: 2018-01-10T18:00:00Z")
-        works = WORKS_CSV.replace("T01,2018-01-10,2018-01-12", "T01,2018-01-10T07:00:00Z,2018-01-10T18:00:00Z")
-        spec = load_staggered(tmp_path, text, works=works).spec
-        assert spec.works_window("T01") == (utc("2018-01-10 18:00"), utc("2018-01-10 18:00"))
-        assert spec.works["T01"] == [(utc("2018-01-10 07:00"), utc("2018-01-10 18:00"))]
+        windows = WINDOWS_CSV.replace("T01,2018-01-10,2018-01-12", "T01,2018-01-10T07:00:00Z,2018-01-10T18:00:00Z")
+        spec = load_staggered(tmp_path, text, windows=windows).spec
+        assert spec.changeover_window("T01") == (utc("2018-01-10 18:00"), utc("2018-01-10 18:00"))
+        assert spec.installation_windows["T01"] == [(utc("2018-01-10 07:00"), utc("2018-01-10 18:00"))]
 
-    def test_the_changeover_is_the_works_end(self, tmp_path: Path) -> None:
+    def test_the_changeover_is_the_installation_end(self, tmp_path: Path) -> None:
         spec = load_staggered(tmp_path).spec
         assert spec.upgrade_timing is None
         assert spec.timing_for("T01") == utc("2018-01-13")
 
     def test_the_date_columns_are_found_by_prefix(self, tmp_path: Path) -> None:
-        works = "Turbine,First date of works,Last date of works\nT01,2018-01-10,2018-01-12\n"
-        assert "T01" in load_staggered(tmp_path, works=works).spec.works
+        windows = "Turbine,First date of installation,Last date of installation\nT01,2018-01-10,2018-01-12\n"
+        assert "T01" in load_staggered(tmp_path, windows=windows).spec.installation_windows
 
     def test_a_table_without_the_columns_is_rejected(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="First date"):
-            load_staggered(tmp_path, works="Turbine,Start,End\nT01,2018-01-10,2018-01-12\n")
+            load_staggered(tmp_path, windows="Turbine,Start,End\nT01,2018-01-10,2018-01-12\n")
 
     def test_an_analysed_turbine_with_two_windows_is_rejected(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="T02"):
@@ -504,21 +508,23 @@ class TestTheWorksTable:
             load_staggered(tmp_path, STAGGERED.replace("upgraded: [T01]", "upgraded: [T03]"))
 
     def test_a_last_date_before_the_first_is_rejected(self, tmp_path: Path) -> None:
-        works = "Turbine,First date,Last date\nT01,2018-01-12,2018-01-10\n"
+        windows = "Turbine,First date,Last date\nT01,2018-01-12,2018-01-10\n"
         with pytest.raises(ValueError, match="T01"):
-            load_staggered(tmp_path, works=works)
+            load_staggered(tmp_path, windows=windows)
 
     def test_an_unknown_turbine_is_rejected(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="T99"):
-            load_staggered(tmp_path, works=WORKS_CSV + "T99,2018-01-01,2018-01-02\n")
+            load_staggered(tmp_path, windows=WINDOWS_CSV + "T99,2018-01-01,2018-01-02\n")
 
-    def test_a_changeover_with_a_works_table_is_shared_and_the_table_holds_other_works(self, tmp_path: Path) -> None:
+    def test_a_changeover_with_an_installation_table_is_shared_and_the_table_holds_other_windows(
+        self, tmp_path: Path
+    ) -> None:
         text = STAGGERED.replace("upgraded: [T01]", "upgraded: [T01, T02]").replace(
             "mode: prepost", "mode: prepost\n  changeover: 2018-12-01T00:00:00Z"
         )
         spec = load_staggered(tmp_path, text).spec
         assert spec.timing_for("T01") == spec.timing_for("T02") == utc("2018-12-01")
-        assert len(spec.works["T02"]) == 2
+        assert len(spec.installation_windows["T02"]) == 2
         assert spec.changeovers()["T02"] == [utc("2018-06-02"), utc("2018-09-04"), utc("2018-12-01")]
 
     def test_the_old_wake_unchanged_flag_is_rejected_naming_its_replacement(self, tmp_path: Path) -> None:
@@ -527,34 +533,34 @@ class TestTheWorksTable:
 
     def test_a_row_takes_the_campaign_reach_by_default(self, tmp_path: Path) -> None:
         spec = load_staggered(tmp_path).spec
-        assert spec.works_reach_d == {}
-        assert spec.reach_of("T02", spec.works["T02"][0]) == pytest.approx(12.0)
+        assert spec.window_reach_d == {}
+        assert spec.reach_of("T02", spec.installation_windows["T02"][0]) == pytest.approx(12.0)
 
     def test_a_row_reach_comes_from_its_expected_uplift_or_its_own_reach(self, tmp_path: Path) -> None:
-        works = (
+        windows = (
             "Turbine,First date,Last date,Expected uplift (fraction),Wake reach (D)\n"
             "T01,2018-01-10,2018-01-12,,\n"
             "T02,2018-06-01,2018-06-01,0.01,\n"
             "T02,2018-09-01,2018-09-03,0.01,2\n"
         )
-        spec = load_staggered(tmp_path, works=works).spec
-        assert spec.reach_of("T01", spec.works["T01"][0]) == pytest.approx(12.0)
-        assert spec.reach_of("T02", spec.works["T02"][0]) == pytest.approx(4.0)
-        assert spec.reach_of("T02", spec.works["T02"][1]) == pytest.approx(2.0)
+        spec = load_staggered(tmp_path, windows=windows).spec
+        assert spec.reach_of("T01", spec.installation_windows["T01"][0]) == pytest.approx(12.0)
+        assert spec.reach_of("T02", spec.installation_windows["T02"][0]) == pytest.approx(4.0)
+        assert spec.reach_of("T02", spec.installation_windows["T02"][1]) == pytest.approx(2.0)
 
     def test_a_negative_row_reach_is_rejected(self, tmp_path: Path) -> None:
-        works = "Turbine,First date,Last date,Wake reach\nT01,2018-01-10,2018-01-12,-1\n"
+        windows = "Turbine,First date,Last date,Wake reach\nT01,2018-01-10,2018-01-12,-1\n"
         with pytest.raises(ValueError, match="at least 0"):
-            load_staggered(tmp_path, works=works)
+            load_staggered(tmp_path, windows=windows)
 
-    def test_a_works_window_over_the_shared_changeover_is_rejected(self, tmp_path: Path) -> None:
+    def test_an_installation_window_over_the_shared_changeover_is_rejected(self, tmp_path: Path) -> None:
         text = STAGGERED.replace("mode: prepost", "mode: prepost\n  changeover: 2018-01-11T00:00:00Z")
         with pytest.raises(ValueError, match="T01"):
             load_staggered(tmp_path, text)
 
-    def test_neither_a_changeover_nor_a_works_table_is_rejected(self, tmp_path: Path) -> None:
-        with pytest.raises(ValueError, match="works"):
-            load(tmp_path, STAGGERED.replace("  works: works.csv\n", ""))
+    def test_neither_a_changeover_nor_an_installation_table_is_rejected(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="installation_windows"):
+            load(tmp_path, STAGGERED.replace("  installation_windows: installation_windows.csv\n", ""))
 
 
 class TestExclusionsAndPeriods:
@@ -756,7 +762,7 @@ def test_the_greenbyte_schema_is_declarable(tmp_path: Path) -> None:
 
 def test_a_flat_declaration_loads_unchanged(tmp_path: Path) -> None:
     declaration = load(tmp_path)
-    assert declaration.spec.works == {}
+    assert declaration.spec.installation_windows == {}
     assert declaration.spec.exclusions == []
     assert declaration.spec.period_for("T01") is not None
     assert "installation_windows" not in declaration.resolved()

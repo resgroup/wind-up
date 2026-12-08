@@ -197,8 +197,8 @@ def plot_reference_map(screen: DataScreen, *, layout: Layout, scada_df: pd.DataF
     plan = screen.plan
     ax.set_title(
         f"Candidate references of {test}, labelled with their usable share of the span\n"
-        f"span {plan.start:%Y-%m-%d} to {plan.end:%Y-%m-%d}, {test} works {plan.works[0]:%Y-%m-%d} to "
-        f"{plan.works[1]:%Y-%m-%d}",
+        f"span {plan.start:%Y-%m-%d} to {plan.end:%Y-%m-%d}, {test} changeover {plan.changeover[0]:%Y-%m-%d} to "
+        f"{plan.changeover[1]:%Y-%m-%d}",
         fontsize="medium",
     )
     _wind_rose(fig, screen=screen, scada_df=scada_df, turbine_col=turbine_col)

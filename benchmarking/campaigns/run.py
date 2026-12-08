@@ -105,7 +105,7 @@ class CampaignReport:
     :param outputs: each ``(method, turbine)``'s raw :class:`~wind_up.subject.SubjectMeasurement`
     :param wall_time_s: how long each ``(method, turbine)`` estimate took
     :param timeline: each upgraded turbine's analysis plan, or the reason none could be chosen,
-        with the works and data extents they were chosen from and the warnings against them
+        with the change windows and data extents they were chosen from and the warnings against them
     :param data_screens: each analysed turbine's data screen, empty when the screen is off
     :param warnings: every analysis warning the run raised, ranked by severity
     """
@@ -145,7 +145,7 @@ class CampaignReport:
 
 
 def visible_mask(spec: CampaignSpec, frame: pd.DataFrame) -> npt.NDArray[np.bool_]:
-    """Rows of ``frame`` inside the declared period and outside their turbine's works windows.
+    """Rows of ``frame`` inside the declared period and outside their turbine's installation windows.
 
     Exclusions and operating state overrides keep their rows: step 2 writes them into the labels.
     """
