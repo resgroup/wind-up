@@ -1,7 +1,7 @@
 """Draw the ``docs/analysis-period-and-reference-selection.md`` figures on Hill of Towie: the period timeline.
 
-Every turbine's works come from the Zenodo AeroUp install-dates table, and each turbine's records valid
-for uplift from the SCADA over ``WINDOW``, labelled with the Hill of Towie states. Each turbine with works is
+Every turbine's installation windows come from the Zenodo AeroUp install-dates table, and each turbine's records valid
+for uplift from the SCADA over ``WINDOW``, labelled with the Hill of Towie states. Each turbine with one is
 then planned as the test turbine, with every other turbine a candidate, under the default settings:
 
 * ``analysis_timeline_T13.png`` -- the 2021 trial turbine, whose span the selector chooses;
@@ -20,7 +20,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from benchmarking.campaigns.loader import read_works
+from benchmarking.campaigns.loader import read_installation_windows
 from benchmarking.campaigns.plans import uplift_validity
 from benchmarking.campaigns.real import label_hot_operating_states
 from benchmarking.synthetic import HOT_COLUMNS
@@ -38,7 +38,7 @@ from wind_up.operating_state import fill_grid
 logger = logging.getLogger("analysis_period_doc_plot")
 
 WINDOW = ("2019-01-01", "2024-01-01")
-WORKS_FILENAME = "Hill_of_Towie_AeroUp_install_dates.csv"
+INSTALL_DATES_FILENAME = "Hill_of_Towie_AeroUp_install_dates.csv"
 TRIAL_TURBINE = "T13"
 ROLLOUT_EXAMPLE = "T14"
 DOCS_IMAGES_DIR = Path(__file__).resolve().parents[2] / "docs" / "images" / "analysis-period"
@@ -61,12 +61,12 @@ def hot_layout() -> Layout:
 
 
 def main(*, out_dir: Path = DOCS_IMAGES_DIR) -> dict[str, AnalysisPlan | str]:
-    """Plan every turbine with works as the test turbine, draw the two doc figures, and return each plan or reason."""
+    """Plan every turbine with an installation window, draw the two doc figures, and return each plan or reason."""
     layout = hot_layout()
     turbines = list(layout.frame["name"])
     data_dir = get_data_dir()
-    ensure_hot_data_files([WORKS_FILENAME], data_dir=data_dir)
-    works, _ = read_works(data_dir / WORKS_FILENAME)
+    ensure_hot_data_files([INSTALL_DATES_FILENAME], data_dir=data_dir)
+    windows, _ = read_installation_windows(data_dir / INSTALL_DATES_FILENAME)
     scada, _ = load_hot_scada(
         start_dt=pd.Timestamp(WINDOW[0], tz="UTC"),
         end_dt_excl=pd.Timestamp(WINDOW[1], tz="UTC"),
@@ -78,12 +78,12 @@ def main(*, out_dir: Path = DOCS_IMAGES_DIR) -> dict[str, AnalysisPlan | str]:
     extents = valid_extents(valid)
 
     outcomes: dict[str, AnalysisPlan | str] = {}
-    for turbine in sorted(works):
+    for turbine in sorted(windows):
         try:
             plan = plan_analysis(
                 layout,
                 turbine=turbine,
-                works=works,
+                change_windows=windows,
                 valid=valid,
                 candidates=[t for t in turbines if t != turbine],
                 settings=DEFAULT_PLAN_SETTINGS,
@@ -109,7 +109,7 @@ def main(*, out_dir: Path = DOCS_IMAGES_DIR) -> dict[str, AnalysisPlan | str]:
         fig = plot_analysis_timeline(
             turbine,
             layout=layout,
-            works=works,
+            change_windows=windows,
             exclusions=[],
             extents=extents,
             plan=outcome if isinstance(outcome, AnalysisPlan) else None,

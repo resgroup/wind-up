@@ -14,33 +14,33 @@ gets an `AnalysisPlan`: the span, the power references, the reserves, every othe
 the reason, and whether the pool rule held ([the facts API](facts-api.md#planning-an-analysis) gives the
 call). `wind_up.analysis_period.plan_analysis` is the search for one subject that it runs.
 
-A turbine's **works windows** below are the times a modification switches it: a change from off to on
-or back, an installation window, a toggle phase, or a spell in neither state. The subject's own works
+A turbine's **change windows** below are the times a modification switches it: a change from off to on
+or back, an installation window, a toggle phase, or a spell in neither state. The subject's own change
 window is its **changeover**: from its last record with every measured modification off to its first
 with all of them on, inside the analysis's `period`. A switch of another of the subject's modifications
 bounds its span: one before the changeover bounds the start, one after it bounds the end. Operating
 conditions, data issues and labels only remove records; they shorten a side without ending the span.
 
-The campaign runner (`benchmarking/campaigns/plans.py`) turns a YAML declaration's works dates,
+The campaign runner (`benchmarking/campaigns/plans.py`) turns a YAML declaration's installation dates,
 exclusions and operating state overrides into changes and calls `facts.plan` once per upgraded turbine,
 with a declared span used as given once any part beyond the SCADA record is cut off (with a warning),
 and writes each plan in the report's Part B folders
 (`07_periods/periods.csv` with an `analysis_timeline_<turbine>.png` per turbine, and
 `08_candidates/candidates.csv`). The span's two sides are the before and after periods of method
-step 7: the before period runs from the span's start to the start of the test turbine's works, the
-after period from the end of the works to the span's end.
+step 7: the before period runs from the span's start to the start of the test turbine's changeover, the
+after period from the end of the changeover to the span's end.
 
 The figure shows the plan for T13, the AeroUp trial turbine on Hill of Towie, over the 2019 to 2024
 record. Each row is a turbine, the test turbine first and the rest nearest first with their distance
-in rotor diameters (D): grey runs from the first to the last record valid for uplift, red is works, hatching is an exclusion. The chosen span is
+in rotor diameters (D): grey runs from the first to the last record valid for uplift, red is a change window, hatching is an exclusion. The chosen span is
 shaded, blue for the before period and green for the after period.
 
 ![T13's analysis timeline on Hill of Towie](images/analysis-period/analysis_timeline_T13.png)
 
-The before period runs the full 24 months back from T13's works. The after period stops on 2022-08-30, the
-day the nearest turbine T14 started its own AeroUp works, because a span that ran on would lose T14
-as a power reference. T10 and T08, 16 D away, started their works earlier in August 2022 and so are
-waking only: ending the span before their works would have kept them eligible as reserves, at the
+The before period runs the full 24 months back from T13's changeover. The after period stops on 2022-08-30, the
+day the nearest turbine T14 started its own AeroUp installation, because a span that ran on would lose T14
+as a power reference. T10 and T08, 16 D away, started their installation earlier in August 2022 and so are
+waking only: ending the span before their installation would have kept them eligible as reserves, at the
 cost of 26 days of after period, and the selector prefers the longer side. T07, 17 D away, is a
 reserve: eligible, within reach, but beyond the best-ranked four. The
 figures on this page are drawn by `benchmarking/baselines/study_analysis_period_doc_plot.py`.
@@ -54,14 +54,14 @@ hold:
    test turbine's records valid for uplift in the span (step 2 labels, less operating conditions not
    valid for uplift, data issues withholding uplift and the analysis's labels). Only those records can
    be compared, so a stop of the whole farm, or of the test turbine, does not count against a candidate;
-2. **no works window of its own overlaps the span**: no modification switches it inside the span. A
+2. **no change window of its own overlaps the span**: no modification switches it inside the span. A
    turbine changed entirely before the span starts or entirely after it ends is fine; one changed
    during it is not;
 3. **it is within 20 rotor diameters** (`max_reference_distance_d`) of the test turbine.
 
 Distance stands in for how well two turbines' power correlates. Other upgraded turbines are eligible
 on the same terms, so a rollout's earlier test turbines can serve as references for its later ones
-once their own works are over.
+once their own changes are over.
 
 ## How the candidates are ranked
 
@@ -82,16 +82,16 @@ The search runs over a finite set of candidate edges, so there is no optimiser t
 The candidate **starts** are:
 
 - the test turbine's own first record valid for uplift;
-- the longest before period sought, `works start − pre_cap` (24 months);
+- the longest before period sought, `changeover start − pre_cap` (24 months);
 - the edge that yields `pre_cap` of the test turbine's time valid for uplift (`reach`);
-- every other candidate's works window **end**, where that ends before the test turbine's works;
+- every other candidate's change window **end**, where that ends before the test turbine's changeover;
 - every candidate's own **first valid record**, so the selector can give up some before period to reach a
   reference whose data begins late;
 - for each candidate within the distance limit and each candidate end, the starts at which the candidate
   becomes or stops being valid over `reference_share` of the test turbine's valid records, so a reference
   with a long gap can be reached by giving up the before period the gap would cost it.
 
-The candidate **ends** mirror these, with `side_cap` (12 months) in place of `pre_cap`, works
+The candidate **ends** mirror these, with `side_cap` (12 months) in place of `pre_cap`, change
 window **starts**, and candidates' last valid records. Only starts and ends that leave the test turbine
 `min_side` of valid time are searched for the share's crossings. The crossings are found against the other
 edges, one candidate at a time.
@@ -99,7 +99,7 @@ edges, one candidate at a time.
 Every start × end combination is evaluated. A span is **viable** when both periods are at least
 `min_side` (3 months by default) of the test turbine's time valid for uplift, and it has at least
 `min_references` (3) eligible power references. A candidate is eligible when it is valid for uplift over at
-least `reference_share` (50 %) of the test turbine's valid records in the span and has no works window
+least `reference_share` (50 %) of the test turbine's valid records in the span and has no change window
 inside it.
 
 The viable spans are then ranked, in this order:
@@ -122,7 +122,7 @@ candidates. Everything else gets a role and a reason, recorded in `candidates.cs
 
 - **reserve**: eligible and within reach, but beyond the best-ranked `k`. Reserves are what the
   reference screen promotes from when it rules a reference out.
-- **waking only**: not eligible, with the reason: `works … overlap the span`, `no data over the
+- **waking only**: not eligible, with the reason: `change window … overlaps the span`, `no data over the
   whole span`, `beyond 20 D`, or `not offered as a reference`.
 
 ## When no span is viable
@@ -134,15 +134,15 @@ of the estimate and the farm headline, and continues with the other turbines. On
 can be planned does the campaign fail.
 
 The second figure shows why. T14 was upgraded in the 2022 rollout, when every other turbine on the
-farm was upgraded within a few months of it. Any span with three months on each side of T14's works
-overlaps the works of every neighbour, so the only turbine unchanged across it is T13, upgraded the
+farm was upgraded within a few months of it. Any span with three months on each side of T14's changeover
+overlaps the change windows of every neighbour, so the only turbine unchanged across it is T13, upgraded the
 year before. One reference is not enough.
 
 ![T14's analysis timeline on Hill of Towie](images/analysis-period/analysis_timeline_T14.png)
 
 An analyst has three ways out, in order of preference: wait for more data and a longer after
 period, which does not help here because the neighbours were changed too; declare the span and the
-references, accepting references whose works overlap it; or lower `min_side`, trading precision for
+references, accepting references whose change windows overlap it; or lower `min_side`, trading precision for
 a reading at all. A rollout designed with wind-up's
 [campaign design utility](designing-a-campaign.md) avoids the problem by keeping references
 unchanged for each test turbine.
@@ -153,14 +153,14 @@ A declared span skips the search: `facts.plan(analysis, spans={subject: (start, 
 `analysis_period` in a YAML declaration, for the campaign or per turbine. The span is used as given, and
 the eligible candidates are still ranked with the best-ranked `k` as power references. With
 `force_references=True` (the YAML runner sets it when the declaration names `references`) the
-candidates whose works overlap the span, and that are valid for uplift over enough of it, are added to
+candidates whose change windows overlap the span, and that are valid for uplift over enough of it, are added to
 those as power references; the plan lists them as `forced` and the runner warns of each. A declared span with no power reference
 leaves the subject unplanned.
 
 ## Toggle analyses
 
-A toggle subject's span is its toggle phase inside `period`; nothing is searched. The plan's works
-window is the start of toggling, of no length, and the off and on records inside the span are what the
+A toggle subject's span is its toggle phase inside `period`; nothing is searched. The plan's
+changeover is the start of toggling, of no length, and the off and on records inside the span are what the
 method compares. A switch of another modification inside the toggle phase cuts the span to the
 longest stretch between switches, with a medium warning. Every eligible candidate is a power
 reference: there is no cut to `k` and no pool rule, and a turbine with placebo toggles is eligible.
@@ -186,7 +186,7 @@ reference: there is no cut to `k` and no pool rule, and a turbine with placebo t
 | `rose_source` | `none` | what the rose was built from, for the reports |
 
 The benchmark's prepost campaign matrix lowers `min_side` to 14 days so that synthetic rollouts
-with short gaps between works still yield a reading; a real campaign should not.
+with short gaps between installations still yield a reading; a real campaign should not.
 
 ## The data screen
 
@@ -201,7 +201,7 @@ labelled with the first reason that applies, in this order:
 
 | reason | the record is lost because |
 |---|---|
-| `works window` | the test turbine or the candidate is inside one of its works windows |
+| `change window` | the test turbine or the candidate is inside one of its change windows |
 | `subject invalid` | the test turbine's record is not valid for uplift (step 2), or missing |
 | `reference invalid` | the candidate's record is not valid for uplift, or missing |
 | `changed upwind of subject` | a turbine is upwind of the test turbine (step 5) while it counts as changed |
@@ -210,12 +210,12 @@ labelled with the first reason that applies, in this order:
 | `part waking or missing upwind of subject` | the test turbine's waking scenario (step 5) is unknown or names a part waking turbine |
 | `part waking or missing upwind of reference` | the candidate's waking scenario is unknown or names a part waking turbine |
 
-A turbine is changed when it has a works window overlapping the span; the test turbine is always
-changed. When it counts as changed depends on how far each works window is from the test turbine's
+A turbine is changed when it has a change window overlapping the span; the test turbine is always
+changed. When it counts as changed depends on how far each change window is from the test turbine's
 changeover (method step 11 iii). A window less than 6 months from it makes the turbine changed over
 the whole span. A window further away makes it changed only on the far side: from the start of the
-works for a change after the changeover, until the end of the works for one before it. A neighbour
-upgraded a year after the test turbine therefore costs only the records from its works onward, not its
+window for a change after the changeover, until the end of the window for one before it. A neighbour
+upgraded a year after the test turbine therefore costs only the records from its change onward, not its
 upwind directions over the whole span. The measurement itself uses the same selection over the test turbine and all its power
 references at once, so a record is used only when every pair would keep it, and then applies the two
 rules that need the whole reference set: the waking configuration rule of method step 11 ii (`rare
@@ -253,7 +253,7 @@ Under the report's `B_campaign/`, for every upgraded turbine (the data screen's 
 | file | what it says |
 |---|---|
 | `07_periods/periods.csv` | one row per upgraded turbine: its before and after periods and their lengths, whether the span was declared, whether the pool rule held (with the reason when it did not), any warning of a possible undeclared change inside its periods, and for a turbine no span could be found for, the reason |
-| `07_periods/analysis_timeline_<turbine>.png` | the figures on this page: the span over every turbine's data, works and exclusions, each turbine labelled with its role |
+| `07_periods/analysis_timeline_<turbine>.png` | the figures on this page: the span over every turbine's data, change windows and exclusions, each turbine labelled with its role |
 | `08_candidates/candidates.csv` | every other turbine for each upgraded turbine, ranked by distance, with its role, the reason it is not a power reference, and any warning of a possible undeclared change inside the span |
 | `09_screen/reference_data.csv` | one row per test turbine and candidate: its rank, distance, usable hours before and after, correlation, the three medians, and its verdict (`kept`, `spare` or `dropped`) with the reason when dropped |
 | `09_screen/reference_hours.csv` | per test turbine, the joint usable hours before and after for the nearest 1, 2, ... of the screened references (kept first, then spares) |

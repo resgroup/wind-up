@@ -197,7 +197,7 @@ def _write_periods(report: CampaignReport, *, out_dir: Path) -> None:
         fig = plot_analysis_timeline(
             turbine,
             layout=report.spec.layout,
-            works=timeline.works,
+            change_windows=timeline.change_windows,
             exclusions=report.spec.exclusions,
             extents=timeline.extents,
             plan=report.plans.get(turbine),

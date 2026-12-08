@@ -27,8 +27,8 @@ T04,57.51,-3.25,82
 T05,57.52,-3.24,82
 """
 
-# T01 to T04 received the AeroUp over their own works; T01 and T02 then the TuneUp.
-AEROUP_CSV = """Turbine,First date of works,Last date of works
+# T01 to T04 received the AeroUp over their own installation windows; T01 and T02 then the TuneUp.
+AEROUP_CSV = """Turbine,First date of installation,Last date of installation
 T01,2017-03-01,2017-03-03
 T02,2017-04-01,2017-04-02
 T03,2017-05-01,2017-05-04
@@ -68,8 +68,8 @@ analyses:
     upgrade: TuneUp
 """
 
-# The TuneUp as a single-upgrade declaration: every works window in one table, each at its own reach.
-SHORTHAND_CSV = """Turbine,First date of works,Last date of works,Expected uplift
+# The TuneUp as a single-upgrade declaration: every installation window in one table, each at its own reach.
+SHORTHAND_CSV = """Turbine,First date of installation,Last date of installation,Expected uplift
 T01,2017-03-01,2017-03-03,0.05
 T02,2017-04-01,2017-04-02,0.05
 T03,2017-05-01,2017-05-04,0.05
@@ -158,11 +158,11 @@ class TestTwoUpgrades:
         assert spec.timing_for("T01") == utc("2018-03-14 18:00")
         assert spec.wake_reach_d == pytest.approx(reach_from_uplift(0.01))
 
-    def test_every_upgrades_windows_are_works_at_their_own_reach(self, tmp_path: Path) -> None:
+    def test_every_upgrades_windows_are_declared_at_their_own_reach(self, tmp_path: Path) -> None:
         spec = load_upgrades(tmp_path).spec_for("TuneUp")
         aeroup = (utc("2017-03-01"), utc("2017-03-04"))
         deployment = (utc("2018-03-14 07:00"), utc("2018-03-14 18:00"))
-        assert spec.works["T01"] == [aeroup, deployment]
+        assert spec.installation_windows["T01"] == [aeroup, deployment]
         assert spec.reach_of("T01", aeroup) == pytest.approx(reach_from_uplift(0.05))
         assert spec.reach_of("T01", deployment) == pytest.approx(reach_from_uplift(0.01))
         assert spec.changeovers()["T03"] == [utc("2017-05-05")]
@@ -179,7 +179,7 @@ class TestTwoUpgrades:
             "rated_power_kw",
             "analysis_period",
             "turbine_col",
-            "works",
+            "installation_windows",
             "exclusions",
             "operating_state_overrides",
             "references_declared",
@@ -187,7 +187,7 @@ class TestTwoUpgrades:
             "settling_time",
         ):
             assert getattr(listed, name) == getattr(short, name), name
-        for turbine, windows in short.works.items():
+        for turbine, windows in short.installation_windows.items():
             for window in windows:
                 assert listed.reach_of(turbine, window) == pytest.approx(short.reach_of(turbine, window))
         assert listed.coords == short.coords
@@ -550,7 +550,7 @@ class TestTheSingleUpgradeKeys:
 class TestRenamedKeys:
     def test_the_old_and_new_names_read_the_same(self, tmp_path: Path) -> None:
         old = load(tmp_path, SHORTHAND.replace("installation_windows: shorthand.csv", "works: shorthand.csv")).spec
-        assert old.works == load(tmp_path, SHORTHAND).spec.works
+        assert old.installation_windows == load(tmp_path, SHORTHAND).spec.installation_windows
 
     def test_both_names_at_once_raise(self, tmp_path: Path) -> None:
         both = SHORTHAND.replace(

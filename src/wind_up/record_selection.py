@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-EXCLUDED = "works window"
+EXCLUDED = "change window"
 SUBJECT_INVALID = "subject invalid"
 REFERENCE_INVALID = "reference invalid"
 CHANGED_UPWIND_OF_SUBJECT = "changed upwind of subject"
@@ -78,14 +78,14 @@ class ChangedInterval(NamedTuple):
 ChangedTimes = dict[str, tuple[ChangedInterval, ...]]
 """Each changed turbine and the times it counts as changed."""
 
-WorksWindow = tuple[pd.Timestamp, pd.Timestamp, float]
-"""A works window ``[start, end)`` and the reach of its wake change, in rotor diameters."""
+ChangeWindow = tuple[pd.Timestamp, pd.Timestamp, float]
+"""A change window ``[start, end)`` and the reach of its wake change, in rotor diameters."""
 
 
 def changed_times(
     *,
     test_wtg: str,
-    works: Mapping[str, Sequence[WorksWindow]],
+    change_windows: Mapping[str, Sequence[ChangeWindow]],
     changeover: tuple[pd.Timestamp, pd.Timestamp],
     start: pd.Timestamp,
     end: pd.Timestamp,
@@ -95,18 +95,18 @@ def changed_times(
 ) -> ChangedTimes:
     """Return the times each turbine counts as changed over the span ``[start, end)``.
 
-    The test turbine counts as changed throughout. Every other turbine is changed by each works
+    The test turbine counts as changed throughout. Every other turbine is changed by each change
     window overlapping the span: throughout, when the window is less than ``near`` from
     ``changeover``; otherwise from the window's start when it follows the changeover, or until its
-    end when it precedes it. A works window of no length counts when it falls inside the span.
+    end when it precedes it. A change window of no length counts when it falls inside the span.
 
     A change counts only upwind of the turbines within its reach, in the changed turbine's rotor
     diameters; a reach of :data:`~wind_up.wake_reach.MAX_REACH_D` or more counts upwind of every
     turbine, and a change that reaches no turbine is left out.
 
     :param test_wtg: the test turbine
-    :param works: every turbine's works windows, each with its reach
-    :param changeover: the test turbine's works window
+    :param change_windows: every turbine's change windows, each with its reach
+    :param changeover: the test turbine's changeover
     :param start: the span's start
     :param end: the span's end, exclusive
     :param near: how close to the changeover a change counts as changed throughout
@@ -118,7 +118,7 @@ def changed_times(
     reaches = turbines_within_reach(layout, waker=test_wtg, reach_d=test_reach_d)
     if reaches is None or reaches:
         changed[test_wtg] = (ChangedInterval(None, None, reaches),)
-    for turbine, windows in works.items():
+    for turbine, windows in change_windows.items():
         if turbine == test_wtg:
             continue
         times: list[ChangedInterval] = []
@@ -193,7 +193,7 @@ def loss_reasons(
     :param references: its power references
     :param changed: the times each turbine counts as changed, from :func:`changed_times`
     :param turbine_col: the turbine-identifier column
-    :param usable: timestamps x turbines, False inside an exclusion or works window
+    :param usable: timestamps x turbines, False inside an exclusion or change window
     :param index: the timestamps to label
     """
     flags = _Flags(

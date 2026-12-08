@@ -64,9 +64,9 @@ northing:
   discover: true
 ```
 
-### Staggered changes: works dates instead of a changeover
+### Staggered changes: installation dates instead of a changeover
 
-When the turbines were changed on different days, the works dates are declared rather than a
+When the turbines were changed on different days, the installation dates are declared rather than a
 changeover and a period:
 
 ```yaml
@@ -74,13 +74,13 @@ data:
   scada: data/scada.parquet
   schema: hill_of_towie
   turbines: data/turbines.csv
-  installation_windows: data/works.csv   # Turbine, First date of works, Last date of works
+  installation_windows: data/installation_windows.csv   # Turbine, First date of installation, Last date of installation
 
 upgrade:
   expected_uplift: 0.05
 
 timing:
-  mode: prepost                  # no changeover: each turbine's is the end of its works
+  mode: prepost                  # no changeover: each turbine's is the end of its installation window
 
 exclusions:                      # optional; end exclusive; the data is wrong
   - {turbine: T04, start: 2021-02-01T00:00:00Z, end: 2021-02-05T00:00:00Z}
@@ -91,13 +91,13 @@ operating_state_overrides:       # optional; end exclusive; the data is right, t
 # analysis_period omitted: wind-up chooses a span for each upgraded turbine
 ```
 
-- **The installation windows table** (the works table) has a `Turbine` column and the first columns whose names start `First date`
+- **The installation windows table** has a `Turbine` column and the first columns whose names start `First date`
   and `Last date` (the Zenodo Hill of Towie AeroUp table works as it is). A date alone is a whole day:
   a window covers the first day through the end of the last. A date with a time of day
-  (`2024-03-14T07:00:00Z`; UTC when no zone is given) is that instant, the last one exclusive, for works
+  (`2024-03-14T07:00:00Z`; UTC when no zone is given) is that instant, the last one exclusive, for an installation
   done within a day. Any turbine may appear, analysed or not,
   and a turbine may appear more than once. With no shared changeover, each upgraded turbine needs
-  exactly one window, and its changeover is the end of that window. Its own works rows are never used.
+  exactly one window, and its changeover is the end of that window. Its own rows are never used.
   Two optional columns give a row its own wake reach, matched by prefix like the dates: `Expected
   uplift` (a fraction, turned into a reach as below) and `Wake reach` (rotor diameters), which wins.
   A row with neither takes the campaign's `upgrade` reach.
@@ -115,7 +115,7 @@ operating_state_overrides:       # optional; end exclusive; the data is right, t
   override or exclusion where the data cannot show the state ([what to declare](facts-api.md#what-to-declare)).
 - **The span.** For each upgraded turbine wind-up picks the start and end of its analysis, and its
   **power references**: the best-ranked 4 turbines valid for uplift over at least 50 % of the test turbine's valid records
-  in the span and with no works inside it, within 20 rotor diameters. Turbines are ranked by distance, except that one the test turbine is
+  in the span and with no change window inside it, within 20 rotor diameters. Turbines are ranked by distance, except that one the test turbine is
   upwind of for more than 20 % of the site's wind, within the wake reach, ranks behind every one it
   is not. A turbine changed entirely before or after the span is fine. A
   chosen span gives both sides at least 3 months of the test turbine's time valid for uplift and has at least 3 power
@@ -130,11 +130,11 @@ operating_state_overrides:       # optional; end exclusive; the data is right, t
   campaign](prepost-campaigns.md) describes the whole selection.
 - **To fix the span by hand**, `analysis_period` is declared, once for the campaign or per turbine
   (`analysis_period: {T13: {start: ..., end: ...}}`). Declared `references` are then used as power
-  references even when their works overlap that span, with a warning. A declared span reaching
+  references even when their change windows overlap that span, with a warning. A declared span reaching
   beyond the SCADA record is cut to it, with a warning: SCADA labelled by period end and cut at a
   calendar boundary stops one record short of it.
-- **A shared `timing.changeover`** is every upgraded turbine's changeover. With a works table beside
-  it, the table holds every turbine's other works, the upgraded turbines' included; no works window
+- **A shared `timing.changeover`** is every upgraded turbine's changeover. With an installation windows table beside
+  it, the table holds every turbine's other windows, the upgraded turbines' included; no installation window
   of an upgraded turbine may cover the changeover.
 
 ### Several upgrades, and several analyses
@@ -143,7 +143,7 @@ A turbine that has had more than one upgrade, or a campaign asking more than one
 its `upgrades` and its `analyses` instead of declaring `turbines.upgraded`, `turbines.references`,
 `timing`, `upgrade`, `analysis_period` and `data.installation_windows`, which are then refused. The
 single-upgrade form above is shorthand for one upgrade and one analysis. Hill of Towie's TuneUp,
-made on nine turbines in 2024 after the AeroUp on every turbine over its own works:
+made on nine turbines in 2024 after the AeroUp on every turbine over its own installation window:
 
 ```yaml
 turbines:
@@ -151,7 +151,7 @@ turbines:
 
 upgrades:
   - name: AeroUp
-    installation_windows: data/works.csv   # its turbines are those the table names
+    installation_windows: data/installation_windows.csv   # its turbines are those the table names
     expected_uplift: 0.05
   - name: TuneUp
     turbines: [T02, T03, T06, T08, T09, T13, T16, T20, T21]
@@ -176,7 +176,7 @@ analyses:
   reach, at most one of them; neither gives 20 D. A toggle upgrade may declare a `settling_time`
   (e.g. `10min`): records starting within it after each change keep their on or off state and are
   not valid for uplift or northing.
-- **Every upgrade's installation windows are works** for every analysis, each at its own upgrade's
+- **Every upgrade's installation windows are change windows** for every analysis, each at its own upgrade's
   reach, so a turbine upgraded long before an analysis's span serves as its reference. An analysis whose
   upgrade has no shared changeover cannot measure a turbine that has other installation windows too:
   give that upgrade a `timing.changeover`.
@@ -216,7 +216,7 @@ compares against every reference offered. Reference count is the single biggest 
 accuracy: a handful of references is noticeably worse than fifteen. Every turbine with no known
 reason for distrust should be offered, leaving the automatic screen (below) to rule out those that
 misbehave. A campaign
-declared by its works uses the best-ranked 4 instead; when the screen rules one out, the next best-ranked
+declared by its installation windows uses the best-ranked 4 instead; when the screen rules one out, the next best-ranked
 takes its place.
 
 **`upgrade`.** `expected_uplift` is required: the AEP uplift expected of the change, as a fraction
@@ -320,7 +320,7 @@ the shared northing step.
 | `C_turbine_measurement/<turbine>/` | one folder per measured turbine: its CSVs (`record_losses.csv` is the hours lost to each rule of step 11) and its plots, one folder per step |
 | `campaign_resolved.yaml` | the campaign as wind-up understood it: the declaration with every default filled in and every timestamp resolved to UTC |
 | `B_campaign/07_periods/periods.csv` | each upgraded turbine's before and after periods, whether they were declared or chosen, whether the pool rule held (with the reason when it did not), and for a turbine no span could be found for, the reason |
-| `B_campaign/07_periods/analysis_timeline_<turbine>.png` | the span drawn over every turbine's data, works and exclusions, each turbine labelled with its role ([how the analysis period is chosen](analysis-period-and-reference-selection.md)) |
+| `B_campaign/07_periods/analysis_timeline_<turbine>.png` | the span drawn over every turbine's data, change windows and exclusions, each turbine labelled with its role ([how the analysis period is chosen](analysis-period-and-reference-selection.md)) |
 | `B_campaign/08_candidates/candidates.csv` | every other turbine ranked by distance for each upgraded turbine — power reference, reserve or waking only — with the reason it is not a power reference and any warning of a possible undeclared change |
 | `B_campaign/09_screen/reference_data.csv` | the data screen: each candidate reference's usable hours before and after and its power correlation with the test turbine, and whether it was kept, held as a spare or dropped, with plots of the same per upgraded turbine ([the data screen](analysis-period-and-reference-selection.md#the-data-screen)) |
 | `B_campaign/09_screen/reference_hours.csv` | the usable hours left as references are added, nearest first |
@@ -377,8 +377,8 @@ references sit the same distance from zero, the reading is the noise floor, not 
 
 ## Known limits
 
-- A toggle campaign shares one schedule. Staggered dates are prepost only, declared through a
-  works table.
+- A toggle campaign shares one schedule. Staggered dates are prepost only, declared through an
+  installation windows table.
 - Every turbine's data is trusted for its wake. A turbine whose power reads high while it is in
   fact stopped would be counted as waking its neighbours.
 - The result is a P50 estimate with a one-sigma uncertainty ([step 14](v1/method.md#14-estimate-uncertainty)); there is no P95 yet.

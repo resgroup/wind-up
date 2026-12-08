@@ -157,7 +157,7 @@ _SWAP_MIN_MONTHS = 9.0
 # The validity floor of the training period: this many months at this coverage (method step 12).
 _FLOOR_MONTHS = 9.0
 _FLOOR_COVERAGE = 0.5
-# How far under a month count a period's span may fall and still count, the works window it starts after.
+# How far under a month count a period's span may fall and still count, the changeover it starts after.
 _MONTHS_TOLERANCE = 0.5
 HeadlineEstimator = Literal["forward", "reversal", "reference_corrected"]
 HEADLINE_ESTIMATORS: tuple[str, ...] = get_args(HeadlineEstimator)
@@ -545,8 +545,8 @@ def _reference_input(
     """
     kept = [mi.subject, *mi.candidate_references, *mi.wake_contributors]
     valid = mi.valid_for_uplift
-    if mi.works is not None and target in valid.columns:
-        start, end = mi.works
+    if mi.changeover is not None and target in valid.columns:
+        start, end = mi.changeover
         valid = valid.copy()
         valid.loc[(valid.index >= start) & (valid.index < end), target] = False
     return dataclasses.replace(
@@ -2201,7 +2201,7 @@ class PowerModelMethod:
             str(mi.records.index.min()),
             str(mi.records.index.max()),
             tuple(f"{turbine} {times}" for turbine, times in sorted(context.changed_turbines.items())),
-            str(context.works),
+            str(context.changeover),
             str(self.training_period),
         )
         if self.screen_cache is not None and cache_key in self.screen_cache:
@@ -2485,8 +2485,9 @@ class PowerModelMethod:
         """Emit the shared cross-method diagnostics (coverage/curves/histograms) and the run config.
 
         ``selected`` and ``reasons`` are on ``index``, the campaign's selection of the SCADA, which drops every
-        timestamp none of its turbines may use (a works window of every turbine, say). The context draws from the
-        whole SCADA slice, so the masks are put on its index: those timestamps are not used, in a works window.
+        timestamp none of its turbines may use (an installation window of every turbine, say). The context draws from
+        the whole SCADA slice, so the masks are put on its index: those timestamps are not used, in an installation
+        window.
         A usable record not selected has no finite power.
         """
         full = pd.DatetimeIndex(pd.unique(mi.records.index)).sort_values()

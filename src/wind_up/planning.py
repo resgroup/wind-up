@@ -163,7 +163,7 @@ def plan_subjects(
     )
     measured = [facts.modification(name) for name in analysis.changes]
     others = [m for m in facts.modifications if m.name not in analysis.changes]
-    works = {t: _works(facts, turbine=t, first_record=first_record) for t in facts.turbine_names}
+    change_windows = {t: _change_windows(facts, turbine=t, first_record=first_record) for t in facts.turbine_names}
     selected = _selected(labels, analysis=analysis, turbine_col=facts.columns.turbine, index=valid.index)
     plans: dict[str, AnalysisPlan] = {}
     unplanned: dict[str, str] = {}
@@ -197,11 +197,11 @@ def plan_subjects(
                 plans[subject] = plan_analysis(
                     layout,
                     turbine=subject,
-                    works={**works, subject: [changeover]},
+                    change_windows={**change_windows, subject: [changeover]},
                     valid=_bounded(own_valid, subject=subject, changeover=changeover, switches=switches),
                     candidates=candidates,
                     span=span,
-                    allow_works_overlap=candidates if span is not None and force_references else (),
+                    allow_change_overlap=candidates if span is not None and force_references else (),
                     settings=analysis.plan_settings,
                 )
             else:
@@ -218,7 +218,7 @@ def plan_subjects(
                     layout,
                     turbine=subject,
                     span=stretch,
-                    works=works,
+                    change_windows=change_windows,
                     valid=own_valid,
                     candidates=candidates,
                     settings=analysis.plan_settings,
@@ -233,7 +233,7 @@ def plan_subjects(
     return Plans(plans=plans, unplanned=unplanned, warnings=tuple(warnings))
 
 
-def _works(facts: WindFarmFacts, *, turbine: str, first_record: pd.Timestamp) -> list[Window]:
+def _change_windows(facts: WindFarmFacts, *, turbine: str, first_record: pd.Timestamp) -> list[Window]:
     """Return ``turbine``'s change windows, toggle phases and spells in neither state under every modification."""
     windows = {
         w

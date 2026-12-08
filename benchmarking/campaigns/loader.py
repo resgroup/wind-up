@@ -27,7 +27,7 @@ from benchmarking.campaigns.declared import (
     DeclaredUpgrade,
     campaign_spec,
     check_roles,
-    check_works_clear_of,
+    check_windows_clear_of,
 )
 from benchmarking.synthetic import HOT_COLUMNS, ToggleSchedule
 from benchmarking.synthetic.sources.greenbyte import GREENBYTE_COLUMNS
@@ -96,9 +96,9 @@ _RENAMED = {
     "site_state_column": "label_column",
     "site_states": "labels",
 }
-# A works table time with a time of day; any other spelling pandas reads is a date alone.
+# An installation windows table time with a time of day; any other spelling pandas reads is a date alone.
 _TIME_OF_DAY = re.compile(r"\d{1,2}:\d{2}")
-# The works table's optional per-row reach columns, matched by prefix.
+# The installation windows table's optional per-row reach columns, matched by prefix.
 EXPECTED_UPLIFT_PREFIX = "Expected uplift"
 WAKE_REACH_PREFIX = "Wake reach"
 
@@ -221,10 +221,10 @@ class Declaration:
                 "wake_reach_d": spec.wake_reach_d,
                 "settling_time": str(spec.settling_time),
             }
-            if spec.works:
+            if spec.installation_windows:
                 resolved["installation_windows"] = {
                     t: [[str(s), str(e), spec.reach_of(t, (s, e))] for s, e in windows]
-                    for t, windows in spec.works.items()
+                    for t, windows in spec.installation_windows.items()
                 }
         if first is not None and first.exclusions:
             resolved["exclusions"] = [
@@ -421,21 +421,23 @@ def _shorthand(
     check_roles(upgraded=upgraded, references=references, excluded=excluded, coords=coords)
     expected_uplift, wake_reach_d, settling = _upgrade(raw.get("upgrade"), offshore=offshore)
     table = _renamed(data, "installation_windows", where="data")
-    works, works_reach_d = (
-        read_works(_resolve(root, str(table), what="installation windows"), offshore=offshore) if table else ({}, {})
+    windows, window_reach_d = (
+        read_installation_windows(_resolve(root, str(table), what="installation windows"), offshore=offshore)
+        if table
+        else ({}, {})
     )
-    _check_known(works, coords=coords, what="the installation windows table")
-    timing = _timing(_section(raw, "timing"), has_works=bool(works))
+    _check_known(windows, coords=coords, what="the installation windows table")
+    timing = _timing(_section(raw, "timing"), has_windows=bool(windows))
     if isinstance(timing, pd.Timestamp):
-        check_works_clear_of(timing, works={w: works.get(w, []) for w in upgraded})
+        check_windows_clear_of(timing, windows={w: windows.get(w, []) for w in upgraded})
     settling_time = _settling_time(settling, timing=timing, what="the upgrade")
     upgrade = DeclaredUpgrade(
         name=SHORTHAND_UPGRADE,
         turbines=tuple(upgraded),
         timing=timing,
-        installation_windows=works,
+        installation_windows=windows,
         wake_reach_d=wake_reach_d,
-        window_reach_d=works_reach_d,
+        window_reach_d=window_reach_d,
         expected_uplift=expected_uplift,
         settling_time=settling_time,
     )
@@ -504,7 +506,7 @@ def _upgrade_entry(
     if others:
         msg = f"the installation windows of {name!r} name {others}, which are not among its turbines"
         raise ValueError(msg)
-    timing = _timing(entry["timing"], has_works=bool(windows)) if "timing" in entry else None
+    timing = _timing(entry["timing"], has_windows=bool(windows)) if "timing" in entry else None
     if timing is None and not windows:
         msg = f"upgrade {name!r} needs a timing or installation windows"
         raise ValueError(msg)
@@ -547,11 +549,13 @@ def _installation_windows(
     if value is None:
         return {}, {}
     if isinstance(value, str):
-        return read_works(_resolve(root, value, what=f"installation windows of {upgrade!r}"), offshore=offshore)
+        return read_installation_windows(
+            _resolve(root, value, what=f"installation windows of {upgrade!r}"), offshore=offshore
+        )
     if not isinstance(value, list):
         msg = f"the installation windows of {upgrade!r} are a table file or a list of {{turbine, start, end}}"
         raise ValueError(msg)  # noqa: TRY004 - a declaration error, reported like the others
-    windows: dict[str, list[Window]] = {}
+    by_turbine: dict[str, list[Window]] = {}
     for entry in value:
         if not isinstance(entry, dict) or set(map(str, entry)) != set(_EXCLUSION_KEYS):
             msg = f"an installation window of {upgrade!r} has exactly the keys {list(_EXCLUSION_KEYS)}, got {entry!r}"
@@ -560,8 +564,8 @@ def _installation_windows(
         if turbine is None:
             msg = f"an installation window of {upgrade!r} names one turbine, not {ALL_TURBINES}"
             raise ValueError(msg)
-        windows.setdefault(turbine, []).append((start, end))
-    return {turbine: sorted(spans) for turbine, spans in windows.items()}, {}
+        by_turbine.setdefault(turbine, []).append((start, end))
+    return {turbine: sorted(spans) for turbine, spans in by_turbine.items()}, {}
 
 
 def _settling_time(value: object, *, timing: object, what: str) -> pd.Timedelta:
@@ -733,8 +737,10 @@ def _resolved_schedule(schedule: ToggleSchedule) -> dict[str, Any]:
     return {"start": str(schedule.start), "period": str(schedule.period), "start_on": schedule.start_on}
 
 
-def read_works(path: Path, *, offshore: bool = False) -> tuple[dict[str, list[Window]], dict[str, dict[Window, float]]]:
-    """Read a works table: ``Turbine`` plus the first ``First date...`` and ``Last date...`` columns.
+def read_installation_windows(
+    path: Path, *, offshore: bool = False
+) -> tuple[dict[str, list[Window]], dict[str, dict[Window, float]]]:
+    """Read an installation windows table: ``Turbine`` plus the first ``First date...`` and ``Last date...`` columns.
 
     Each row is one window. A date alone is a whole day: the window runs from the first date's 00:00 to
     the day after the last date, UTC. A date with a time of day is that instant, the last one exclusive;
@@ -750,32 +756,32 @@ def read_works(path: Path, *, offshore: bool = False) -> tuple[dict[str, list[Wi
     last = next((c for c in frame.columns if str(c).startswith("Last date")), None)
     if "Turbine" not in frame.columns or first is None or last is None:
         msg = (
-            f"the works table {path.name} needs a Turbine column and columns starting 'First date' and "
+            f"the installation windows table {path.name} needs a Turbine column and columns starting 'First date' and "
             f"'Last date'; it has {list(frame.columns)}"
         )
         raise ValueError(msg)
-    works: dict[str, list[Window]] = {}
+    by_turbine: dict[str, list[Window]] = {}
     reaches: dict[str, dict[Window, float]] = {}
     for row, (turbine, first_day, last_day) in enumerate(
         zip(frame["Turbine"].astype(str), frame[first], frame[last], strict=True)
     ):
         if pd.isna(first_day) or pd.isna(last_day):
-            msg = f"the works table {path.name} gives {turbine} a blank first or last date"
+            msg = f"the installation windows table {path.name} gives {turbine} a blank first or last date"
             raise ValueError(msg)
-        start = _works_time(first_day, end=False)
-        end = _works_time(last_day, end=True)
+        start = _window_time(first_day, end=False)
+        end = _window_time(last_day, end=True)
         if end <= start:
-            msg = f"the works table {path.name} gives {turbine} a window ending at or before its start"
+            msg = f"the installation windows table {path.name} gives {turbine} a window ending at or before its start"
             raise ValueError(msg)
-        works.setdefault(turbine, []).append((start, end))
+        by_turbine.setdefault(turbine, []).append((start, end))
         reach = _row_reach(frame, row=row, uplift_col=uplift_col, reach_col=reach_col, offshore=offshore)
         if reach is not None:
             reaches.setdefault(turbine, {})[(start, end)] = reach
-    return {turbine: sorted(windows) for turbine, windows in works.items()}, reaches
+    return {turbine: sorted(windows) for turbine, windows in by_turbine.items()}, reaches
 
 
-def _works_time(value: str, *, end: bool) -> pd.Timestamp:
-    """Return a works table time in UTC: a date alone is its 00:00, or the next day's for an ``end``."""
+def _window_time(value: str, *, end: bool) -> pd.Timestamp:
+    """Return an installation windows table time in UTC: a date alone is its 00:00, or the next day's for an ``end``."""
     text = str(value).strip()
     if not _TIME_OF_DAY.search(text):
         day = _timestamp(pd.Timestamp(text))
@@ -784,11 +790,11 @@ def _works_time(value: str, *, end: bool) -> pd.Timestamp:
 
 
 def _row_reach(frame: pd.DataFrame, *, row: int, uplift_col: object, reach_col: object, offshore: bool) -> float | None:
-    """Return a works table row's own reach, or None when it takes the campaign's."""
+    """Return an installation windows table row's own reach, or None when it takes the campaign's."""
     if reach_col is not None and pd.notna(frame[reach_col].iloc[row]):
-        return _reach(frame[reach_col].iloc[row], what=f"works table row {row + 1} {reach_col}")
+        return _reach(frame[reach_col].iloc[row], what=f"installation windows table row {row + 1} {reach_col}")
     if uplift_col is not None and pd.notna(frame[uplift_col].iloc[row]):
-        uplift = _number(frame[uplift_col].iloc[row], what=f"works table row {row + 1} {uplift_col}")
+        uplift = _number(frame[uplift_col].iloc[row], what=f"installation windows table row {row + 1} {uplift_col}")
         return reach_from_uplift(uplift, offshore=offshore)
     return None
 
@@ -1072,13 +1078,16 @@ def _path_component(value: str, *, what: str) -> str:
     return value
 
 
-def _timing(block: dict, *, has_works: bool) -> pd.Timestamp | ToggleSchedule | None:
-    """Build the campaign's timing from its tagged block; None when a works table gives it."""
+def _timing(block: dict, *, has_windows: bool) -> pd.Timestamp | ToggleSchedule | None:
+    """Build the campaign's timing from its tagged block; None when an installation windows table gives it."""
     mode = str(block.get("mode", ""))
     if mode == "prepost":
         changeover = block.get("changeover")
-        if changeover is None and not has_works:
-            msg = "a prepost declaration needs timing.changeover or a works table (data.works)"
+        if changeover is None and not has_windows:
+            msg = (
+                "a prepost declaration needs timing.changeover or an installation windows table "
+                "(data.installation_windows)"
+            )
             raise ValueError(msg)
         return None if changeover is None else _timestamp(changeover)
     if mode == "toggle":

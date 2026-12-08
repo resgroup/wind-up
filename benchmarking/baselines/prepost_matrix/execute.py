@@ -38,7 +38,7 @@ from benchmarking.campaigns.loader import centroid, era5_window, load_declaratio
 from benchmarking.campaigns.plans import with_wake_ranking
 from benchmarking.campaigns.preparation import prepare_data
 from benchmarking.campaigns.real import (
-    HOT_AEROUP_WORKS,
+    HOT_AEROUP_INSTALL_DATES,
     HOT_OPERATING_STATE,
     HOT_STATE_COL,
     REAL_CAMPAIGNS,
@@ -129,7 +129,7 @@ def download_sources(cells: Iterable[Cell]) -> None:
         if site_key in REAL_SITES:
             campaign = _real_campaign(site_key)
             years = range(campaign.start.year, (campaign.end - pd.Timedelta(1)).year + 1)
-            ensure_hot_data_files([*(f"{y}.zip" for y in years), HOT_AEROUP_WORKS, HOT_METADATA])
+            ensure_hot_data_files([*(f"{y}.zip" for y in years), HOT_AEROUP_INSTALL_DATES, HOT_METADATA])
             _real_reanalysis(campaign, site_centroid=centroid(dict(HOT_COORDINATES)))
             continue
         if site_key in GREENBYTE_FARMS:
@@ -245,7 +245,7 @@ def describe_cell(cell: Cell, *, settings: MatrixSettings) -> dict[str, Any]:
             "season_shift": cell.season_shift,
             "trial": list(draw.trial),
             "rollout": list(draw.rollout),
-            "works": {t: [str(s), str(e)] for t, (s, e) in draw.works.items()},
+            "installations": {t: [str(s), str(e)] for t, (s, e) in draw.installations.items()},
             "exclusions": [[t, str(s), str(e)] for t, s, e in exclusions],
             "data_window": [str(start), str(end)],
         }

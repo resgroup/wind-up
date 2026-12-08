@@ -442,7 +442,7 @@ def test_a_failed_cell_still_records_its_campaign_draw(tmp_path: Path) -> None:
     assert record["draw"]["trial"]
 
 
-def test_a_shifted_cell_records_its_shift_and_the_shifted_works(tmp_path: Path) -> None:
+def test_a_shifted_cell_records_its_shift_and_the_shifted_installations(tmp_path: Path) -> None:
     cell = matrix_cells(SMALL)[0]
     shifted = Cell(
         arm=cell.arm,
@@ -466,7 +466,7 @@ def test_a_shifted_cell_records_its_shift_and_the_shifted_works(tmp_path: Path) 
     draw, base_draw = describe_cell(shifted, settings=SMALL)["draw"], describe_cell(base, settings=SMALL)["draw"]
     assert draw["trial"] == base_draw["trial"]
     months = {
-        (pd.Timestamp(draw["works"][t][0]).month - pd.Timestamp(base_draw["works"][t][0]).month) % 12
+        (pd.Timestamp(draw["installations"][t][0]).month - pd.Timestamp(base_draw["installations"][t][0]).month) % 12
         for t in draw["trial"]
     }
     assert months == {6}

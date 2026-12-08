@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from benchmarking.campaigns.declaration import SyntheticCampaign, layout_from_coords
-from benchmarking.campaigns.loader import read_works
+from benchmarking.campaigns.loader import read_installation_windows
 from benchmarking.campaigns.rollout import (
     AEROUP_DELTAS,
     AEROUP_WS_POINTS,
@@ -21,10 +21,10 @@ from benchmarking.campaigns.rollout import (
     draw_rollout,
     draw_tiles,
     hot_site,
+    installation_schedule,
+    installation_table,
     is_working_day,
     rollout_campaign,
-    works_schedule,
-    works_table,
 )
 from benchmarking.synthetic import HOT_COLUMNS
 
@@ -103,47 +103,47 @@ def test_working_days_skip_weekends_bank_holidays_and_the_christmas_shutdown() -
     assert is_working_day(dt.date(2019, 12, 23))
 
 
-# --- the works schedule ------------------------------------------------------------------------
+# --- the installation schedule -------------------------------------------------------------------------
 
 
 def test_one_team_works_turbines_back_to_back_on_working_days() -> None:
     order = ["T01", "T02", "T03"]
-    works = works_schedule(
+    installations = installation_schedule(
         order, start=dt.date(2019, 12, 18), n_teams=1, working_days=(5, 5), rng=np.random.default_rng(0)
     )
-    assert list(works) == order
+    assert list(installations) == order
     # 18-20 and 23 Dec, then 3 Jan: the weekend and the shutdown are skipped
-    assert works["T01"] == (pd.Timestamp("2019-12-18", tz="UTC"), pd.Timestamp("2020-01-04", tz="UTC"))
+    assert installations["T01"] == (pd.Timestamp("2019-12-18", tz="UTC"), pd.Timestamp("2020-01-04", tz="UTC"))
     # the team moves on the next working day
-    assert works["T02"][0] == pd.Timestamp("2020-01-06", tz="UTC")
+    assert installations["T02"][0] == pd.Timestamp("2020-01-06", tz="UTC")
 
 
 @pytest.mark.parametrize("n_teams", [1, 2, 3])
 def test_schedule_respects_teams_and_working_days(n_teams: int) -> None:
     order = [f"T{i:02d}" for i in range(1, 13)]
-    works = works_schedule(
+    installations = installation_schedule(
         order, start=dt.date(2019, 3, 30), n_teams=n_teams, working_days=(5, 12), rng=np.random.default_rng(3)
     )
-    assert set(works) == set(order)
-    for start, end in works.values():
+    assert set(installations) == set(order)
+    for start, end in installations.values():
         first, last = _day(start), _day(end - DAY)
         assert is_working_day(first)
         assert is_working_day(last)
         assert 5 <= _working_days_in(first, last) <= 12
-    days = pd.date_range(pd.Timestamp("2019-03-30", tz="UTC"), max(e for _, e in works.values()), freq="D")
-    busy = [sum(s <= d < e for s, e in works.values()) for d in days]
+    days = pd.date_range(pd.Timestamp("2019-03-30", tz="UTC"), max(e for _, e in installations.values()), freq="D")
+    busy = [sum(s <= d < e for s, e in installations.values()) for d in days]
     assert max(busy) == n_teams
     # the first turbines start together on the first working day
-    assert sorted(s for s, _ in works.values())[n_teams - 1] == pd.Timestamp("2019-04-01", tz="UTC")
+    assert sorted(s for s, _ in installations.values())[n_teams - 1] == pd.Timestamp("2019-04-01", tz="UTC")
 
 
-def test_works_table_round_trips_through_the_loader(tmp_path: Path) -> None:
-    works = works_schedule(
+def test_installation_table_round_trips_through_the_loader(tmp_path: Path) -> None:
+    installations = installation_schedule(
         ["T03", "T01"], start=dt.date(2019, 6, 3), n_teams=1, working_days=(5, 12), rng=np.random.default_rng(1)
     )
-    path = tmp_path / "works.csv"
-    works_table(works).to_csv(path, index=False)
-    assert read_works(path) == ({t: [w] for t, w in works.items()}, {})
+    path = tmp_path / "installation_windows.csv"
+    installation_table(installations).to_csv(path, index=False)
+    assert read_installation_windows(path) == ({t: [w] for t, w in installations.items()}, {})
 
 
 # --- the trial-then-rollout draw ---------------------------------------------------------------
@@ -153,7 +153,7 @@ def test_works_table_round_trips_through_the_loader(tmp_path: Path) -> None:
 def test_trial_is_a_compliant_design_of_at_most_three_turbines(seed: int) -> None:
     draw = draw_rollout(hot_site(), seed=seed, full_rollout=False)
     assert 1 <= len(draw.trial) <= TRIAL_MAX_TEST_TURBINES
-    assert set(draw.works) == set(draw.trial)
+    assert set(draw.installations) == set(draw.trial)
     assert draw.rollout == ()
 
 
@@ -163,7 +163,7 @@ def test_trial_start_leaves_the_pre_and_post_data(seed: int) -> None:
     draw = draw_rollout(site, seed=seed, full_rollout=False, tile=seed)
     assert site.data_start + pd.DateOffset(months=24) <= draw.trial_start
     assert draw.last_trial_end + pd.DateOffset(months=12) <= site.data_end
-    assert min(s for s, _ in draw.works.values()) == draw.trial_start
+    assert min(s for s, _ in draw.installations.values()) == draw.trial_start
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -215,19 +215,19 @@ def test_full_rollout_works_every_other_turbine_after_the_lag(seed: int) -> None
     site = hot_site()
     draw = draw_rollout(site, seed=seed, full_rollout=True)
     assert set(draw.rollout) == set(site.coords) - set(draw.trial)
-    assert set(draw.works) == set(site.coords)
-    rollout_start = min(draw.works[t][0] for t in draw.rollout)
+    assert set(draw.installations) == set(site.coords)
+    rollout_start = min(draw.installations[t][0] for t in draw.rollout)
     assert draw.last_trial_end + pd.DateOffset(months=6) <= rollout_start
     assert rollout_start <= draw.last_trial_end + pd.DateOffset(months=9)
 
 
-def test_a_season_shift_moves_every_works_window_by_whole_months() -> None:
+def test_a_season_shift_moves_every_installation_window_by_whole_months() -> None:
     draw = draw_rollout(hot_site(), seed=3, full_rollout=True, tile=1)
     assert draw.shifted(0) == draw
     shifted = draw.shifted(3)
     assert (shifted.trial, shifted.rollout) == (draw.trial, draw.rollout)
-    for turbine, (start, end) in draw.works.items():
-        assert shifted.works[turbine] == (start + pd.DateOffset(months=3), end + pd.DateOffset(months=3))
+    for turbine, (start, end) in draw.installations.items():
+        assert shifted.installations[turbine] == (start + pd.DateOffset(months=3), end + pd.DateOffset(months=3))
 
 
 def test_a_season_shift_that_leaves_too_little_data_wraps_by_a_year() -> None:
@@ -268,7 +268,7 @@ def test_aeroup_upgrade_scales_the_shape() -> None:
     assert aeroup_upgrade(1.0).ws_points == AEROUP_WS_POINTS
 
 
-def test_rollout_campaign_declares_works_and_leaves_the_span_to_the_selector() -> None:
+def test_rollout_campaign_declares_installations_and_leaves_the_span_to_the_selector() -> None:
     site = hot_site()
     draw = draw_rollout(site, seed=2, full_rollout=True)
     campaign = rollout_campaign(draw, multiplier=1.0, post_months=12)
@@ -278,10 +278,10 @@ def test_rollout_campaign_declares_works_and_leaves_the_span_to_the_selector() -
     assert set(campaign.candidate_references) == set(site.coords) - set(draw.trial) - site.excluded
     assert campaign.north_offsets is None
     assert campaign.changes == [aeroup_upgrade(1.0)]
-    # rollout works after the data end are not declared, nor injected
+    # rollout installations after the data end are not declared, nor injected
     end = draw.data_end(12)
-    assert all(start < end for windows in campaign.works.values() for start, _ in windows)
-    assert set(campaign.other_upgraded) == {t for t in draw.rollout if draw.works[t][0] < end}
+    assert all(start < end for windows in campaign.installation_windows.values() for start, _ in windows)
+    assert set(campaign.other_upgraded) == {t for t in draw.rollout if draw.installations[t][0] < end}
 
 
 def test_a_zero_multiplier_injects_nothing() -> None:
@@ -295,7 +295,7 @@ def test_data_end_is_the_last_trial_end_plus_the_post_length(post_months: int) -
     assert draw.data_end(post_months) == draw.last_trial_end + pd.DateOffset(months=post_months)
 
 
-def test_other_upgraded_turbines_are_injected_from_their_own_works_end() -> None:
+def test_other_upgraded_turbines_are_injected_from_their_own_installation_end() -> None:
     coords = {"T01": (57.50, -3.25), "T02": (57.504, -3.25), "T03": (57.508, -3.25)}
     index = pd.date_range("2020-01-01", periods=10, freq="1D", tz="UTC")
     scada = pd.concat(
@@ -323,7 +323,7 @@ def test_other_upgraded_turbines_are_injected_from_their_own_works_end() -> None
         north_offsets=None,
         rated_power_kw=2300.0,
         analysis_period=None,
-        works={
+        installation_windows={
             "T01": [(index[1], index[2])],
             "T02": [(index[4], index[6])],
         },
@@ -363,8 +363,8 @@ def test_the_campaign_lists_the_sites_excluded_turbines() -> None:
     assert not set(campaign.excluded_turbines) & set(campaign.candidate_references)
 
 
-def test_a_works_row_with_a_blank_date_is_refused_by_name(tmp_path: Path) -> None:
-    path = tmp_path / "works.csv"
-    path.write_text("Turbine,First date of works,Last date of works\nT01,2019-03-01,\n")
+def test_an_installation_row_with_a_blank_date_is_refused_by_name(tmp_path: Path) -> None:
+    path = tmp_path / "installation_windows.csv"
+    path.write_text("Turbine,First date of installation,Last date of installation\nT01,2019-03-01,\n")
     with pytest.raises(ValueError, match="T01"):
-        read_works(path)
+        read_installation_windows(path)

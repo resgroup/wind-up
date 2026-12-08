@@ -273,7 +273,8 @@ withholds the use, and it is not settling after a toggle switch.
 **Operating states.** The generic rules label a record missing, full downtime (no availability),
 partial downtime (less than full availability) or normal operation. `OperatingStateConfig` adds a
 site's own states from a column of the records: `site_state_column` names it and `site_states`
-maps each state to a `StateValidity(northing=..., waking=..., uplift=...)`.
+maps each state to a `StateValidity(northing=..., waking=..., uplift=...)`. Site states that only
+operating conditions take need no column.
 `parked_pitch_above_deg` or `parked_pitch_below_deg` declares the pitch of a parked rotor.
 
 ## Leaving records out

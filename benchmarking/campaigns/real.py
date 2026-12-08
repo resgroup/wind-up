@@ -51,14 +51,20 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-HOT_AEROUP_WORKS = "Hill_of_Towie_AeroUp_install_dates.csv"
+HOT_AEROUP_INSTALL_DATES = "Hill_of_Towie_AeroUp_install_dates.csv"
 AEROUP_EXPECTED_UPLIFT = 0.05
 TUNEUP_EXPECTED_UPLIFT = 0.01
 # The TuneUp was deployed on the upgraded turbines during this working day; it ends at the changeover.
 TUNEUP_DEPLOYMENT = ("2024-03-14T07:00:00Z", "2024-03-14T18:00:00Z")
 
-# The works table a real campaign writes.
-WORKS_COLUMNS = ("Turbine", "Works", "First date of works", "Last date of works", EXPECTED_UPLIFT_PREFIX)
+# The installation windows table a real campaign writes.
+INSTALLATION_COLUMNS = (
+    "Turbine",
+    "Upgrade",
+    "First date of installation",
+    "Last date of installation",
+    EXPECTED_UPLIFT_PREFIX,
+)
 
 # Hill of Towie's site operating states, written into the campaign's SCADA as HOT_STATE_COL.
 HOT_STATE_COL = "state"
@@ -77,7 +83,7 @@ HOT_OPERATING_STATE: dict[str, Any] = {
     },
 }
 
-# T13's AeroUp retrofit, with every other turbine's AeroUp works in the works table. The farm's
+# T13's AeroUp retrofit, with every other turbine's AeroUp installation in the installation windows table. The farm's
 # curtailment from September 2022 is labelled record by record (BM curtailment), so it is not declared.
 HOT_AEROUP_T13: dict[str, Any] = {
     "name": "hot_aeroup_t13",
@@ -85,7 +91,7 @@ HOT_AEROUP_T13: dict[str, Any] = {
         "scada": "data/scada.parquet",
         "schema": "hill_of_towie",
         "turbines": "data/turbines.csv",
-        "installation_windows": "data/works.csv",
+        "installation_windows": "data/installation_windows.csv",
     },
     "turbines": {"upgraded": ["T13"], "rated_power_kw": 2300.0},
     "timing": {"mode": "prepost"},
@@ -95,7 +101,7 @@ HOT_AEROUP_T13: dict[str, Any] = {
 }
 
 # The 2024 pitch TuneUp on nine turbines, sharing one changeover at the end of its deployment. Every
-# turbine's AeroUp works are in the works table at the AeroUp's expected uplift, and each upgraded
+# turbine's AeroUp installation is in the installation windows table at the AeroUp's expected uplift, and each upgraded
 # turbine's deployment window at the TuneUp's.
 HOT_TUNEUP: dict[str, Any] = {
     "name": "hot_tuneup",
@@ -113,14 +119,18 @@ HOT_TUNEUP: dict[str, Any] = {
 
 TUNEUP_TURBINES = HOT_TUNEUP["turbines"]["upgraded"]
 
-# The same TuneUp declared as two upgrades: the AeroUp on every turbine over its own works, then the
+# The same TuneUp declared as two upgrades: the AeroUp on every turbine over its own installation window, then the
 # TuneUp on the nine turbines. The turbines with only the AeroUp serve as the TuneUp's references.
 HOT_TUNEUP_UPGRADES: dict[str, Any] = {
     "name": "hot_tuneup_upgrades",
     "data": {k: v for k, v in HOT_AEROUP_T13["data"].items() if k != "installation_windows"},
     "turbines": {"rated_power_kw": 2300.0},
     "upgrades": [
-        {"name": "AeroUp", "installation_windows": "data/works.csv", "expected_uplift": AEROUP_EXPECTED_UPLIFT},
+        {
+            "name": "AeroUp",
+            "installation_windows": "data/installation_windows.csv",
+            "expected_uplift": AEROUP_EXPECTED_UPLIFT,
+        },
         {
             "name": "TuneUp",
             "turbines": TUNEUP_TURBINES,
@@ -144,16 +154,16 @@ class RealCampaign:
     :param declaration: the contents of its ``campaign.yaml``
     :param start: the first SCADA record written
     :param end: the end of the SCADA written, exclusive
-    :param works_expected_uplift: the expected uplift written on every AeroUp row of the works table, or
+    :param aeroup_expected_uplift: the expected uplift written on every AeroUp row of the installation windows table, or
         None for rows that take the campaign's upgrade
-    :param deployment: ``(start, end)`` of a works window written for every upgraded turbine, at the
+    :param deployment: ``(start, end)`` of an installation window written for every upgraded turbine, at the
         campaign's expected uplift; None for none
     """
 
     declaration: dict[str, Any]
     start: pd.Timestamp
     end: pd.Timestamp
-    works_expected_uplift: float | None = None
+    aeroup_expected_uplift: float | None = None
     deployment: tuple[str, str] | None = None
 
     @property
@@ -169,7 +179,7 @@ HOT_TUNEUP_CAMPAIGN = RealCampaign(
     HOT_TUNEUP,
     start=pd.Timestamp("2022-01-01", tz="UTC"),
     end=pd.Timestamp("2024-09-01", tz="UTC"),
-    works_expected_uplift=AEROUP_EXPECTED_UPLIFT,
+    aeroup_expected_uplift=AEROUP_EXPECTED_UPLIFT,
     deployment=TUNEUP_DEPLOYMENT,
 )
 HOT_TUNEUP_UPGRADES_CAMPAIGN = RealCampaign(
@@ -296,23 +306,23 @@ def _iced(scada_long: pd.DataFrame, *, order: np.ndarray, follows: np.ndarray, u
     return low & (run_length >= HOT_ICING_MIN_RUN_RECORDS)
 
 
-def works_table(aeroup: pd.DataFrame, *, campaign: RealCampaign) -> pd.DataFrame:
-    """Return ``campaign``'s works table: the published AeroUp rows, then its deployment rows.
+def installation_table(aeroup: pd.DataFrame, *, campaign: RealCampaign) -> pd.DataFrame:
+    """Return ``campaign``'s installation windows table: the published AeroUp rows, then its deployment rows.
 
-    An AeroUp row carries ``works_expected_uplift`` when the campaign gives one and is blank otherwise;
+    An AeroUp row carries ``aeroup_expected_uplift`` when the campaign gives one and is blank otherwise;
     a deployment row carries the campaign's expected uplift.
 
     :param aeroup: the published AeroUp install dates: the turbine, then its first and last date
     :param campaign: the campaign
     """
     turbine, first, last = aeroup.columns[:3]
-    uplift = campaign.works_expected_uplift
+    uplift = campaign.aeroup_expected_uplift
     rows = [
         {
             "Turbine": t,
-            "Works": "AeroUp",
-            "First date of works": f,
-            "Last date of works": la,
+            "Upgrade": "AeroUp",
+            "First date of installation": f,
+            "Last date of installation": la,
             EXPECTED_UPLIFT_PREFIX: uplift if uplift is not None else None,
         }
         for t, f, la in zip(aeroup[turbine], aeroup[first], aeroup[last], strict=True)
@@ -322,14 +332,14 @@ def works_table(aeroup: pd.DataFrame, *, campaign: RealCampaign) -> pd.DataFrame
         rows += [
             {
                 "Turbine": t,
-                "Works": "deployment",
-                "First date of works": start,
-                "Last date of works": end,
+                "Upgrade": "deployment",
+                "First date of installation": start,
+                "Last date of installation": end,
                 EXPECTED_UPLIFT_PREFIX: campaign.declaration["upgrade"]["expected_uplift"],
             }
             for t in campaign.declaration["turbines"]["upgraded"]
         ]
-    return pd.DataFrame(rows, columns=list(WORKS_COLUMNS))
+    return pd.DataFrame(rows, columns=list(INSTALLATION_COLUMNS))
 
 
 def write_real_campaign(
@@ -341,8 +351,8 @@ def write_real_campaign(
     """Write ``campaign``'s folder under ``out_dir`` and return its declaration.
 
     Writes ``campaign.yaml`` and, under ``data/``, every turbine's SCADA over the campaign's span with
-    its site operating states, the turbines file and the works table (:func:`works_table`), which a
-    declaration that lists its upgrades names as its AeroUp's installation windows.
+    its site operating states, the turbines file and the installation windows table (:func:`installation_table`), which
+    a declaration that lists its upgrades names as its AeroUp's installation windows.
 
     :param out_dir: the campaign folder
     :param campaign: which campaign
@@ -362,8 +372,10 @@ def write_real_campaign(
             "rotor_diameter_m": HOT_ROTOR_DIAMETER_M,
         }
     ).to_csv(data / "turbines.csv", index=False)
-    ensure_hot_data_files([HOT_AEROUP_WORKS], data_dir=data_dir)
-    works_table(pd.read_csv(data_dir / HOT_AEROUP_WORKS), campaign=campaign).to_csv(data / "works.csv", index=False)
+    ensure_hot_data_files([HOT_AEROUP_INSTALL_DATES], data_dir=data_dir)
+    installation_table(pd.read_csv(data_dir / HOT_AEROUP_INSTALL_DATES), campaign=campaign).to_csv(
+        data / "installation_windows.csv", index=False
+    )
     path = out_dir / "campaign.yaml"
     path.write_text(yaml.safe_dump(campaign.declaration, sort_keys=False))
     logger.info("Wrote the Hill of Towie campaign %s to %s", campaign.name, out_dir)

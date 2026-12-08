@@ -23,7 +23,7 @@ def line(n: int, *, spacing_d: float = 3.0) -> Layout:
 
 
 EXTENT = (utc("2017-01-01"), utc("2022-01-01"))
-TEST_WORKS = (utc("2020-01-01"), utc("2020-01-08"))
+TEST_CHANGEOVER = (utc("2020-01-01"), utc("2020-01-08"))
 
 
 def validity(
@@ -47,16 +47,16 @@ def validity(
 def plan(
     layout: Layout,
     *,
-    works: dict | None = None,
+    change_windows: dict | None = None,
     extents: dict | None = None,
     exclusions: list | None = None,
     **overrides: object,
 ) -> AnalysisPlan:
-    """Plan T0, worked over ``TEST_WORKS``, with every other turbine a candidate and valid over ``EXTENT``."""
+    """Plan T0, changed over ``TEST_CHANGEOVER``, with every other turbine a candidate and valid over ``EXTENT``."""
     names = [str(n) for n in layout.frame["name"]]
     fields: dict[str, object] = {
         "turbine": "T0",
-        "works": {"T0": [TEST_WORKS], **(works or {})},
+        "change_windows": {"T0": [TEST_CHANGEOVER], **(change_windows or {})},
         "valid": validity(extents if extents is not None else dict.fromkeys(names, EXTENT), exclusions=exclusions),
         "candidates": [n for n in names if n != "T0"],
     }
@@ -65,32 +65,32 @@ def plan(
 
 
 class TestTheSpan:
-    def test_with_no_other_works_both_sides_reach_their_caps(self) -> None:
+    def test_with_no_other_change_windows_both_sides_reach_their_caps(self) -> None:
         p = plan(line(6))
-        assert p.start == TEST_WORKS[0] - 24 * MONTH
-        assert p.end == TEST_WORKS[1] + 12 * MONTH
+        assert p.start == TEST_CHANGEOVER[0] - 24 * MONTH
+        assert p.end == TEST_CHANGEOVER[1] + 12 * MONTH
         assert p.pre == 24 * MONTH
         assert p.post == 12 * MONTH
         assert p.pool_rule_met
         assert p.pool_rule_reason == ""
 
-    def test_the_span_ends_before_the_nearest_references_works(self) -> None:
+    def test_the_span_ends_before_the_nearest_references_change_window(self) -> None:
         # a longer post would lose T1, the nearest, and with it the pool rule
-        p = plan(line(6), works={"T1": [(utc("2020-06-01"), utc("2020-06-05"))]})
+        p = plan(line(6), change_windows={"T1": [(utc("2020-06-01"), utc("2020-06-05"))]})
         assert p.end == utc("2020-06-01")
         assert p.power_references[0] == "T1"
 
-    def test_the_span_starts_after_the_nearest_references_works(self) -> None:
-        p = plan(line(6), works={"T1": [(utc("2018-11-01"), utc("2018-12-01"))]})
+    def test_the_span_starts_after_the_nearest_references_change_window(self) -> None:
+        p = plan(line(6), change_windows={"T1": [(utc("2018-11-01"), utc("2018-12-01"))]})
         assert p.start == utc("2018-12-01")
-        assert p.end == TEST_WORKS[1] + 12 * MONTH
+        assert p.end == TEST_CHANGEOVER[1] + 12 * MONTH
 
     def test_a_longer_short_side_wins_over_a_nearer_reference(self) -> None:
         # dropping T2 keeps the pool rule (T1, T3, T4 eligible), so the full post is kept without it
-        p = plan(line(6), works={"T2": [(utc("2020-03-01"), utc("2020-03-05"))]})
-        assert p.end == TEST_WORKS[1] + 12 * MONTH
+        p = plan(line(6), change_windows={"T2": [(utc("2020-03-01"), utc("2020-03-05"))]})
+        assert p.end == TEST_CHANGEOVER[1] + 12 * MONTH
         assert p.power_references == ("T1", "T3", "T4", "T5")
-        assert p.waking_only["T2"] == "works 2020-03-01..2020-03-04 overlap the span"
+        assert p.waking_only["T2"] == "change window 2020-03-01..2020-03-04 overlaps the span"
 
     def test_pre_is_as_long_as_the_data_allows_up_to_its_cap(self) -> None:
         extents = dict.fromkeys([f"T{i}" for i in range(6)], (utc("2019-06-01"), EXTENT[1]))
@@ -98,32 +98,32 @@ class TestTheSpan:
 
     def test_among_equal_lengths_the_tighter_span_keeps_the_nearer_references(self) -> None:
         # ending at the data end instead of the post cap would lose T3 for no extra counted post
-        p = plan(line(7), works={"T3": [(utc("2021-03-01"), utc("2021-03-05"))]})
-        assert p.end == TEST_WORKS[1] + 12 * MONTH
+        p = plan(line(7), change_windows={"T3": [(utc("2021-03-01"), utc("2021-03-05"))]})
+        assert p.end == TEST_CHANGEOVER[1] + 12 * MONTH
         assert p.power_references == ("T1", "T2", "T3", "T4")
 
     def test_a_full_set_of_references_beats_fewer_nearer_ones(self) -> None:
         # ending at the data end drops T5 and so tightens the worst distance, but leaves k unfilled
-        p = plan(line(6), works={"T5": [(utc("2021-03-01"), utc("2021-03-05"))]}, settings=PlanSettings(k=5))
+        p = plan(line(6), change_windows={"T5": [(utc("2021-03-01"), utc("2021-03-05"))]}, settings=PlanSettings(k=5))
         assert p.power_references == ("T1", "T2", "T3", "T4", "T5")
 
     def test_lengths_subtract_the_test_turbines_exclusions(self) -> None:
         exclusions = [("T0", utc("2020-02-01"), utc("2020-03-01")), (None, utc("2019-06-01"), utc("2019-06-11"))]
         p = plan(line(6), exclusions=exclusions)
-        assert p.post == (p.end - TEST_WORKS[1]) - pd.Timedelta(days=29)
-        assert p.pre == (TEST_WORKS[0] - p.start) - pd.Timedelta(days=10)
+        assert p.post == (p.end - TEST_CHANGEOVER[1]) - pd.Timedelta(days=29)
+        assert p.pre == (TEST_CHANGEOVER[0] - p.start) - pd.Timedelta(days=10)
 
     def test_the_caps_are_reached_in_usable_time_without_overshooting(self) -> None:
         exclusions = [("T0", utc("2020-02-01"), utc("2020-03-01")), (None, utc("2019-06-01"), utc("2019-06-11"))]
         p = plan(line(6), exclusions=exclusions)
         assert p.post == 12 * MONTH
-        assert p.end == TEST_WORKS[1] + 12 * MONTH + pd.Timedelta(days=29)
+        assert p.end == TEST_CHANGEOVER[1] + 12 * MONTH + pd.Timedelta(days=29)
         assert p.pre == 24 * MONTH
-        assert p.start == TEST_WORKS[0] - 24 * MONTH - pd.Timedelta(days=10)
+        assert p.start == TEST_CHANGEOVER[0] - 24 * MONTH - pd.Timedelta(days=10)
 
     def test_another_turbines_exclusion_does_not_shorten_the_sides(self) -> None:
         p = plan(line(6), exclusions=[("T3", utc("2020-02-01"), utc("2020-03-01"))])
-        assert p.post == p.end - TEST_WORKS[1]
+        assert p.post == p.end - TEST_CHANGEOVER[1]
 
 
 class TestEligibility:
@@ -134,20 +134,20 @@ class TestEligibility:
         assert p.waking_only["T3"] == "valid for uplift over 20 % of T0's valid records in the span, under 50 %"
 
     def test_another_analysed_turbine_changed_inside_the_span_is_ineligible(self) -> None:
-        works = {"T1": [(utc("2020-04-01"), utc("2020-04-03"))]}
-        p = plan(line(6), works=works, settings=PlanSettings(min_side=12 * MONTH))
+        change_windows = {"T1": [(utc("2020-04-01"), utc("2020-04-03"))]}
+        p = plan(line(6), change_windows=change_windows, settings=PlanSettings(min_side=12 * MONTH))
         assert "T1" not in p.power_references
 
     def test_another_analysed_turbine_changed_before_the_span_is_eligible(self) -> None:
-        p = plan(line(6), works={"T1": [(utc("2017-04-01"), utc("2017-04-03"))]})
+        p = plan(line(6), change_windows={"T1": [(utc("2017-04-01"), utc("2017-04-03"))]})
         assert "T1" in p.power_references
 
     def test_a_shared_changeover_makes_another_analysed_turbine_ineligible(self) -> None:
         change = utc("2020-01-08")
-        works = {"T0": [(change, change)], "T1": [(change, change)]}
-        p = plan(line(6), works=works, settings=PlanSettings(min_side=MONTH))
+        change_windows = {"T0": [(change, change)], "T1": [(change, change)]}
+        p = plan(line(6), change_windows=change_windows, settings=PlanSettings(min_side=MONTH))
         assert "T1" not in p.power_references
-        assert p.pre == p.works[0] - p.start
+        assert p.pre == p.changeover[0] - p.start
 
     def test_a_turbine_not_offered_is_waking_only(self) -> None:
         p = plan(line(6), candidates=["T2", "T3", "T4", "T5"])
@@ -172,10 +172,13 @@ class TestReferences:
 
 class TestFallback:
     def test_the_pool_rule_breaks_gracefully_with_a_reason(self) -> None:
-        works = {w: [(utc("2020-03-01"), utc("2020-03-05"))] for w in ("T1", "T2")}
-        p = plan(line(6), works=works, settings=PlanSettings(min_side=6 * MONTH))
+        change_windows = {w: [(utc("2020-03-01"), utc("2020-03-05"))] for w in ("T1", "T2")}
+        p = plan(line(6), change_windows=change_windows, settings=PlanSettings(min_side=6 * MONTH))
         assert not p.pool_rule_met
-        assert "best-ranked T1 is not eligible (works 2020-03-01..2020-03-04 overlap the span)" in p.pool_rule_reason
+        assert (
+            "best-ranked T1 is not eligible (change window 2020-03-01..2020-03-04 overlaps the span)"
+            in p.pool_rule_reason
+        )
         assert "only 2 of the 4 best-ranked are eligible within 20 D: T3, T4" in p.pool_rule_reason
 
     def test_no_span_with_both_sides_long_enough_raises(self) -> None:
@@ -190,8 +193,8 @@ class TestFallback:
     def test_a_shorter_span_with_three_references_beats_a_longer_one_with_fewer(self) -> None:
         # T1 and T2 have no data, so the pool rule fails over every span; a full post keeps only T5, T6
         extents = {f"T{i}": EXTENT for i in range(7)} | {t: (utc("2021-06-01"), EXTENT[1]) for t in ("T1", "T2")}
-        works = {t: [(utc("2020-06-01"), utc("2020-06-05"))] for t in ("T3", "T4")}
-        p = plan(line(7), extents=extents, works=works)
+        change_windows = {t: [(utc("2020-06-01"), utc("2020-06-05"))] for t in ("T3", "T4")}
+        p = plan(line(7), extents=extents, change_windows=change_windows)
         assert not p.pool_rule_met
         assert p.end == utc("2020-06-01")
         assert p.power_references == ("T3", "T4", "T5", "T6")
@@ -221,14 +224,14 @@ class TestFallback:
     def test_a_reference_ending_inside_the_post_does_not_shorten_it_when_others_suffice(self) -> None:
         extents = {f"T{i}": EXTENT for i in range(6)} | {"T3": (EXTENT[0], utc("2020-06-01"))}
         p = plan(line(6), extents=extents, settings=self.WHOLE_SPAN)
-        assert p.end == TEST_WORKS[1] + 12 * MONTH
+        assert p.end == TEST_CHANGEOVER[1] + 12 * MONTH
         assert p.power_references == ("T1", "T2", "T4", "T5")
         assert p.waking_only["T3"] == "valid for uplift over 80 % of T0's valid records in the span, under 100 %"
 
     def test_a_reference_valid_over_enough_of_the_span_is_kept(self) -> None:
         extents = {f"T{i}": EXTENT for i in range(6)} | {"T3": (EXTENT[0], utc("2020-06-01"))}
         p = plan(line(6), extents=extents)
-        assert p.end == TEST_WORKS[1] + 12 * MONTH
+        assert p.end == TEST_CHANGEOVER[1] + 12 * MONTH
         assert p.power_references == ("T1", "T2", "T3", "T4")
 
     def test_a_short_minimum_side_is_reported_in_days(self) -> None:
@@ -250,33 +253,33 @@ class TestADeclaredSpan:
         assert (p.start, p.end) == self.SPAN
         assert p.declared
 
-    def test_a_declared_reference_is_forced_in_despite_its_works(self) -> None:
-        works = {"T1": [(utc("2020-03-01"), utc("2020-03-05"))]}
-        p = plan(line(6), span=self.SPAN, works=works, allow_works_overlap=["T1"])
+    def test_a_declared_reference_is_forced_in_despite_its_change_window(self) -> None:
+        change_windows = {"T1": [(utc("2020-03-01"), utc("2020-03-05"))]}
+        p = plan(line(6), span=self.SPAN, change_windows=change_windows, allow_change_overlap=["T1"])
         assert p.forced == ("T1",)
         assert p.power_references == ("T2", "T3", "T4", "T5", "T1")
 
     def test_forcing_a_reference_needs_its_data(self) -> None:
         extents = {f"T{i}": EXTENT for i in range(6)} | {"T1": (utc("2020-01-01"), EXTENT[1])}
-        p = plan(line(6), span=self.SPAN, extents=extents, allow_works_overlap=["T1"])
+        p = plan(line(6), span=self.SPAN, extents=extents, allow_change_overlap=["T1"])
         assert p.forced == ()
 
-    def test_it_must_bracket_the_works_window(self) -> None:
+    def test_it_must_bracket_the_changeover(self) -> None:
         with pytest.raises(ValueError, match="does not bracket"):
             plan(line(6), span=(utc("2020-02-01"), utc("2021-02-01")))
         with pytest.raises(ValueError, match="does not bracket"):
             plan(line(6), span=(utc("2019-01-01"), utc("2020-01-05")))
 
     def test_forcing_does_nothing_without_a_declared_span(self) -> None:
-        works = {"T1": [(utc("2020-03-01"), utc("2020-03-05"))]}
-        assert plan(line(6), works=works, allow_works_overlap=["T1"]).forced == ()
+        change_windows = {"T1": [(utc("2020-03-01"), utc("2020-03-05"))]}
+        assert plan(line(6), change_windows=change_windows, allow_change_overlap=["T1"]).forced == ()
 
 
 class TestTheReferenceShare:
     """A power reference is judged on the share of the span's records it is valid for uplift over."""
 
     def test_a_reference_just_over_the_share_is_eligible_and_just_under_is_not(self) -> None:
-        span = (TEST_WORKS[0] - 12 * MONTH, TEST_WORKS[1] + 12 * MONTH)
+        span = (TEST_CHANGEOVER[0] - 12 * MONTH, TEST_CHANGEOVER[1] + 12 * MONTH)
         hours = (span[1] - span[0]) / pd.Timedelta(hours=1)
         for share, eligible in ((0.51, True), (0.49, False)):
             gap = pd.Timedelta(hours=round(hours * (1 - share)))
@@ -286,20 +289,20 @@ class TestTheReferenceShare:
 
     def test_a_farm_wide_stop_does_not_count_against_a_reference(self) -> None:
         """A stop of every turbine over 60 % of the span left every reference under 50 % of its records."""
-        span = (TEST_WORKS[0] - 12 * MONTH, TEST_WORKS[1] + 12 * MONTH)
+        span = (TEST_CHANGEOVER[0] - 12 * MONTH, TEST_CHANGEOVER[1] + 12 * MONTH)
         stop = (span[0], span[0] + 0.6 * (span[1] - span[0]))
         p = plan(line(6), span=span, exclusions=[(None, *stop)])
         assert p.power_references == ("T1", "T2", "T3", "T4")
 
     def test_a_reference_down_while_the_test_turbine_runs_still_counts_against_it(self) -> None:
-        span = (TEST_WORKS[0] - 12 * MONTH, TEST_WORKS[1] + 12 * MONTH)
+        span = (TEST_CHANGEOVER[0] - 12 * MONTH, TEST_CHANGEOVER[1] + 12 * MONTH)
         stop = (span[0], span[0] + 0.6 * (span[1] - span[0]))
         p = plan(line(6), span=span, exclusions=[("T1", *stop)])
         assert "T1" not in p.power_references
         assert p.waking_only["T1"].startswith("valid for uplift over 40 % of T0's valid records in the span")
 
     def test_the_share_is_a_setting(self) -> None:
-        span = (TEST_WORKS[0] - 12 * MONTH, TEST_WORKS[1] + 12 * MONTH)
+        span = (TEST_CHANGEOVER[0] - 12 * MONTH, TEST_CHANGEOVER[1] + 12 * MONTH)
         exclusions = [("T1", span[0], span[0] + 3 * MONTH)]
         assert "T1" in plan(line(6), span=span, exclusions=exclusions).power_references
         p = plan(line(6), span=span, exclusions=exclusions, settings=PlanSettings(reference_share=0.95))
@@ -334,7 +337,7 @@ class TestTheReferenceShare:
         assert own.loc[p.start - pd.Timedelta(hours=1) :].mean() < 0.5
 
     def test_a_side_is_the_test_turbines_valid_time(self) -> None:
-        span = (TEST_WORKS[0] - 12 * MONTH, TEST_WORKS[1] + 12 * MONTH)
+        span = (TEST_CHANGEOVER[0] - 12 * MONTH, TEST_CHANGEOVER[1] + 12 * MONTH)
         exclusions = [("T0", span[0], span[0] + pd.Timedelta(days=30))]
         p = plan(line(6), span=span, exclusions=exclusions)
         assert p.pre == 12 * MONTH - pd.Timedelta(days=30)
@@ -355,10 +358,10 @@ def test_the_summary_is_plain_data() -> None:
     assert summary["pool_rule_met"] is True
 
 
-def test_the_before_and_after_periods_bracket_the_works_window() -> None:
+def test_the_before_and_after_periods_bracket_the_changeover() -> None:
     chosen = plan(line(6))
-    assert chosen.before == (chosen.start, chosen.works[0])
-    assert chosen.after == (chosen.works[1], chosen.end)
+    assert chosen.before == (chosen.start, chosen.changeover[0])
+    assert chosen.after == (chosen.changeover[1], chosen.end)
 
 
 def westerly() -> np.ndarray:

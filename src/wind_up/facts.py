@@ -64,7 +64,7 @@ if TYPE_CHECKING:
     import numpy.typing as npt
 
     from wind_up.analysis import AnalysisSpec
-    from wind_up.record_selection import ChangedTimes, WorksWindow
+    from wind_up.record_selection import ChangedTimes, ChangeWindow
     from wind_up.schema import ColumnSchema
 
 logger = logging.getLogger(__name__)
@@ -619,15 +619,15 @@ class WindFarmFacts:
             raise ValueError(msg)
         changeover = own[0] if modification.mode == "toggle" else modification.changeover(subject)
         reaches = {u.name: MAX_REACH_D if u.reach_d is None else u.reach_d for u in self.modifications}
-        works: dict[str, list[WorksWindow]] = {}
+        change_windows: dict[str, list[ChangeWindow]] = {}
         for other in self.modifications:
             for turbine in self.turbine_names:
                 windows = other.change_windows(turbine, first_record=first_record)
-                works.setdefault(turbine, []).extend((a, b, reaches[other.name]) for a, b in windows)
+                change_windows.setdefault(turbine, []).extend((a, b, reaches[other.name]) for a, b in windows)
         layout = self.layout if min(reaches.values()) < MAX_REACH_D else None
         changed = changed_times(
             test_wtg=subject,
-            works={t: sorted(set(w)) for t, w in works.items() if w},
+            change_windows={t: sorted(set(w)) for t, w in change_windows.items() if w},
             changeover=changeover,
             start=start,
             end=end,

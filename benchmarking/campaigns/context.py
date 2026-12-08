@@ -48,7 +48,7 @@ def campaign_facts(
 ) -> WindFarmFacts:
     """Return the facts of a campaign over ``records``.
 
-    The upgraded turbines receive one upgrade per wake reach among them; every other works window is
+    The upgraded turbines receive one upgrade per wake reach among them; every other installation window is
     an upgrade of its own turbine, installed over that window. Exclusions and operating state overrides are
     declared as given; ``records`` already carries the labels they lead to. Records of a turbine the
     layout does not hold are left out, with a warning.
@@ -123,11 +123,11 @@ def _reaches(spec: CampaignSpec) -> dict[str, float]:
     if isinstance(spec.upgrade_timing, ToggleSchedule):
         start = spec.treatment_start
         return {t: spec.reach_of(t, (start, start)) for t in spec.upgraded_turbines}
-    return {t: spec.reach_of(t, spec.works_window(t)) for t in spec.upgraded_turbines}
+    return {t: spec.reach_of(t, spec.changeover_window(t)) for t in spec.upgraded_turbines}
 
 
 def campaign_upgrades(spec: CampaignSpec) -> list[Change]:
-    """Return the campaign's modifications: the upgraded turbines', and one per other works window."""
+    """Return the campaign's modifications: the upgraded turbines', and one per other installation window."""
     reaches = _reaches(spec)
     groups: dict[float, list[str]] = {}
     for turbine in spec.upgraded_turbines:
@@ -155,7 +155,7 @@ def campaign_upgrades(spec: CampaignSpec) -> list[Change]:
                     kind="modification",
                     name=name,
                     turbines=turbines,
-                    installation_windows={t: [spec.works[t][0]] for t in turbines},
+                    installation_windows={t: [spec.installation_windows[t][0]] for t in turbines},
                     wake_reach_d=reach,
                 )
             )
@@ -166,14 +166,14 @@ def campaign_upgrades(spec: CampaignSpec) -> list[Change]:
                 )
             )
     upgraded = set(spec.upgraded_turbines)
-    for turbine, windows in sorted(spec.works.items()):
+    for turbine, windows in sorted(spec.installation_windows.items()):
         for i, window in enumerate(windows):
             if timing is None and turbine in upgraded:
                 continue
             upgrades.append(
                 Change(
                     kind="modification",
-                    name=f"works {turbine} {i}",
+                    name=f"installation {turbine} {i}",
                     turbines=[turbine],
                     installation_windows={turbine: [window]},
                     wake_reach_d=spec.reach_of(turbine, window),

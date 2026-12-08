@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
     from benchmarking.campaigns.declaration import CampaignSpec, Window
     from benchmarking.synthetic import ColumnSchema, ToggleSchedule
-    from wind_up.record_selection import WorksWindow
+    from wind_up.record_selection import ChangeWindow
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ class CampaignPlans:
 
     :param plans: upgraded turbine to its analysis plan
     :param unplanned: upgraded turbine to the selector's reason for giving up on it
-    :param works: the works windows the plans were chosen from, the upgraded turbines' included
+    :param change_windows: the change windows the plans were chosen from, the upgraded turbines' included
     :param extents: each turbine's first to last record valid for uplift
     :param warnings: per upgraded turbine, the turbines with an indicator of an undeclared change
         inside its periods (itself included), each with the warning
@@ -48,7 +48,7 @@ class CampaignPlans:
 
     plans: dict[str, AnalysisPlan] = field(default_factory=dict)
     unplanned: dict[str, str] = field(default_factory=dict)
-    works: dict[str, list[Window]] = field(default_factory=dict)
+    change_windows: dict[str, list[Window]] = field(default_factory=dict)
     extents: dict[str, Window] = field(default_factory=dict)
     warnings: dict[str, dict[str, str]] = field(default_factory=dict)
 
@@ -95,39 +95,39 @@ def labelled_scada(spec: CampaignSpec, frame: pd.DataFrame, *, columns: ColumnSc
     )
 
 
-def campaign_works(spec: CampaignSpec) -> dict[str, list[Window]]:
-    """Every turbine's works windows, each upgraded turbine given one.
+def campaign_change_windows(spec: CampaignSpec) -> dict[str, list[Window]]:
+    """Every turbine's installation windows, each upgraded turbine given one.
 
     A shared changeover is a window of no length at the changeover; a toggle campaign's is at the
     start of toggling.
     """
-    works = {t: list(w) for t, w in spec.works.items()}
+    windows = {t: list(w) for t, w in spec.installation_windows.items()}
     if spec.mode == "toggle":
         start = spec.treatment_start
-        works.update({t: [(start, start)] for t in spec.upgraded_turbines})
+        windows.update({t: [(start, start)] for t in spec.upgraded_turbines})
     else:
-        works.update({t: [spec.works_window(t)] for t in spec.upgraded_turbines})
-    return works
+        windows.update({t: [spec.changeover_window(t)] for t in spec.upgraded_turbines})
+    return windows
 
 
-def changed_works(spec: CampaignSpec) -> dict[str, list[WorksWindow]]:
-    """Every turbine's works windows as the changed-upwind rule sees them, each with its reach.
+def change_windows_with_reach(spec: CampaignSpec) -> dict[str, list[ChangeWindow]]:
+    """Every turbine's installation windows as the changed-upwind rule sees them, each with its reach.
 
     Every declared window and each upgrade.
     """
-    works = {t: list(w) for t, w in spec.works.items()}
+    windows = {t: list(w) for t, w in spec.installation_windows.items()}
     for turbine in spec.upgraded_turbines:
-        works[turbine] = sorted({*works.get(turbine, []), *campaign_works(spec)[turbine]})
-    return {t: [(w0, w1, spec.reach_of(t, (w0, w1))) for w0, w1 in windows] for t, windows in works.items()}
+        windows[turbine] = sorted({*windows.get(turbine, []), *campaign_change_windows(spec)[turbine]})
+    return {t: [(w0, w1, spec.reach_of(t, (w0, w1))) for w0, w1 in own] for t, own in windows.items()}
 
 
-def other_works(spec: CampaignSpec, turbine: str) -> list[Window]:
-    """Return an upgraded turbine's declared works windows other than its upgrade.
+def other_windows(spec: CampaignSpec, turbine: str) -> list[Window]:
+    """Return an upgraded turbine's declared installation windows other than its upgrade.
 
-    A staggered campaign's only works window is its upgrade. Under a shared changeover the upgrade
+    A staggered campaign's only installation window is its upgrade. Under a shared changeover the upgrade
     is any window that contains the changeover, and every window of a toggle campaign is another change.
     """
-    windows = list(spec.works.get(turbine, []))
+    windows = list(spec.installation_windows.get(turbine, []))
     if spec.mode == "toggle":
         return windows
     if spec.upgrade_timing is None:
@@ -151,7 +151,7 @@ def plans_for(
 
     Declared references are the candidates; otherwise every turbine not excluded is, the other
     upgraded turbines included. Under a declared span, declared references are forced in even when
-    their works overlap it.
+    their change windows overlap it.
 
     :param spec: the campaign's public facts
     :param scada_df: long-format SCADA with the step 2 labels and the campaign's declarations applied, or
@@ -166,7 +166,7 @@ def plans_for(
     valid = uplift_validity(labelled, turbine_col=spec.turbine_col)
     extents = valid_extents(valid)
     record = _record(valid)
-    works = campaign_works(spec)
+    windows = campaign_change_windows(spec)
     excluded = set(spec.excluded_turbines)
     if spec.references_declared:
         candidates = [r for r in spec.candidate_references if r not in excluded]
@@ -182,7 +182,7 @@ def plans_for(
     warnings: dict[str, dict[str, str]] = {}
     for turbine in sorted(spec.upgraded_turbines):
         span = _within_record(spec.period_for(turbine), record=record, turbine=turbine)
-        others = other_works(spec, turbine)
+        others = other_windows(spec, turbine)
         analysis = AnalysisSpec(
             name=turbine,
             changes=upgrade_of(spec, turbine),
@@ -203,7 +203,9 @@ def plans_for(
             continue
         plan = planned.plans[turbine]
         for reference in plan.forced:
-            logger.warning("%s: declared reference %s is used although its works overlap the span", turbine, reference)
+            logger.warning(
+                "%s: declared reference %s is used although its change windows overlap the span", turbine, reference
+            )
         logger.info(
             "%s: analysis span %s..%s (%s), before %.0f days, after %.0f days, power references %s, pool rule %s",
             turbine,
@@ -221,10 +223,10 @@ def plans_for(
         inside = [(w0, w1) for w0, w1 in others if w0 < plan.end and w1 > plan.start]
         if inside:
             days = ", ".join(f"{w0:%Y-%m-%d}..{w1:%Y-%m-%d}" for w0, w1 in inside)
-            warnings[turbine][turbine] = f"declared works {days} inside the declared span"
+            warnings[turbine][turbine] = f"declared installation windows {days} inside the declared span"
         for other, warning in warnings[turbine].items():
             logger.warning("%s: %s: %s", turbine, other, warning)
-    return CampaignPlans(plans=plans, unplanned=unplanned, works=works, extents=extents, warnings=warnings)
+    return CampaignPlans(plans=plans, unplanned=unplanned, change_windows=windows, extents=extents, warnings=warnings)
 
 
 def _record(valid: pd.DataFrame) -> Window | None:

@@ -75,8 +75,8 @@ def analysis(changes: str | list[str] = "blades", **fields: object) -> AnalysisS
 def test_staggered_subjects_are_each_planned_around_their_own_changeover() -> None:
     staggered = modification(turbines=["T1", "T2"], timing={"T1": day(100), "T2": day(200)})
     plans = farm(staggered).plan(analysis()).plans
-    assert plans["T1"].works == (day(100), day(100))
-    assert plans["T2"].works == (day(200), day(200))
+    assert plans["T1"].changeover == (day(100), day(100))
+    assert plans["T2"].changeover == (day(200), day(200))
     assert plans["T1"].end <= day(200) or "T2" not in plans["T1"].power_references
 
 
@@ -88,7 +88,7 @@ def test_a_reference_changed_before_the_span_is_eligible_and_one_changed_inside_
     assert plan.start > day(10)
     assert "T2" in plan.power_references
     assert "T3" not in plan.power_references
-    assert "overlap the span" in plan.waking_only["T3"]
+    assert "overlaps the span" in plan.waking_only["T3"]
 
 
 def test_another_change_of_the_subject_bounds_its_span() -> None:
@@ -105,7 +105,7 @@ def test_two_measured_changes_switch_over_from_the_first_to_the_last() -> None:
     flaps = modification("flaps", timing=day(130))
     made = farm(vgs, flaps)
     plan = made.plan(analysis(["vgs", "flaps"])).plans["T1"]
-    assert plan.works == (day(100), day(130))
+    assert plan.changeover == (day(100), day(130))
     single = made.plan(analysis("vgs")).plans["T1"]
     assert single.end <= day(130)
 
@@ -119,7 +119,7 @@ def test_more_than_one_switch_is_unplanned_until_the_period_holds_one() -> None:
     assert warning.severity == "high"
     assert warning.turbine == "T1"
     held = farm(toggled).plan(analysis(period=(day(0), day(150)))).plans["T1"]
-    assert held.works == (day(100), day(100))
+    assert held.changeover == (day(100), day(100))
 
 
 def test_operating_conditions_and_data_issues_remove_time_without_ending_a_span() -> None:
@@ -207,7 +207,7 @@ def test_a_trial_then_rollout_is_a_toggle_or_a_prepost_analysis() -> None:
     assert mode_of(made, analysis("control")) == "toggle"
     assert mode_of(made, analysis("control", period=(day(170), None))) == "prepost"
     rollout = made.plan(analysis("control", mode="prepost")).plans["T1"]
-    assert rollout.works == (day(100), day(160))
+    assert rollout.changeover == (day(100), day(160))
 
 
 def test_a_change_inside_a_toggle_leaves_its_longest_stretch_with_a_warning() -> None:
@@ -252,7 +252,7 @@ def test_a_candidate_toggling_through_the_span_is_not_eligible() -> None:
     trial = modification("trial", turbines=["T2"], timing=[(day(50), SCHEDULE)])
     plan = farm(blades, trial).plan(analysis()).plans["T1"]
     assert "T2" not in plan.power_references
-    assert "overlap the span" in plan.waking_only["T2"]
+    assert "overlaps the span" in plan.waking_only["T2"]
 
 
 def test_another_toggle_of_the_subject_bounds_its_span() -> None:

@@ -232,8 +232,6 @@ def test_the_config_rejects_generic_names_and_two_pitch_rules() -> None:
         OperatingStateConfig(site_state_column="state", site_states={NORMAL_OPERATION: validity})
     with pytest.raises(ValueError, match="pitch"):
         OperatingStateConfig(parked_pitch_above_deg=45.0, parked_pitch_below_deg=-45.0)
-    with pytest.raises(ValueError, match="site_state_column"):
-        OperatingStateConfig(site_states={"x": validity})
     with pytest.raises(ValueError, match="waking"):
         StateValidity(northing=True, waking="sometimes", uplift=True)
 

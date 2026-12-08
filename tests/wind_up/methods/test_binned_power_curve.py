@@ -22,7 +22,7 @@ from wind_up.labels import Label
 from wind_up.method import MethodConfigurationError
 from wind_up.methods import binned_power_curve
 from wind_up.methods.binned_power_curve import EXCLUDE_ROW_COL, BinnedPowerCurveMethod, v0_records
-from wind_up.operating_state import OperatingStateConfig, StateValidity
+from wind_up.operating_state import VALID_UPLIFT_COL, OperatingStateConfig, StateValidity
 from wind_up.toggle import ToggleSchedule
 from wind_up_v0.constants import TIMESTAMP_COL, DataColumns
 from wind_up_v0.interface import AssessmentInputs, PrePostSplitter
@@ -130,6 +130,12 @@ class TestOptions:
         method = _method(tmp_path, options={"years_for_lt_distribution": 1, "years_for_detrend": 1})
         with pytest.raises(MethodConfigurationError, match="ws_bin_width"):
             _config(method, ff.facts(), _analysis(), use_lt_distribution=False)
+
+    def test_an_analysis_of_two_modifications_is_refused(self, tmp_path: Path) -> None:
+        """Without this the run answers NaN with a warning, which a script that reads no warnings misses."""
+        facts = ff.facts(changes=[ff.permanent(), ff.permanent("tune", turbines=("T1",))])
+        with pytest.raises(MethodConfigurationError, match="measures one modification"):
+            _method(tmp_path).estimate(facts, [_analysis(changes=["blades", "tune"])])
 
     def test_declared_north_offsets_and_v0s_own_optimiser_together_are_refused(self, tmp_path: Path) -> None:
         method = _method(tmp_path, options={**OPTIONS, "optimize_northing_corrections": True})
@@ -405,6 +411,34 @@ class TestExcludedRecords:
         facts = ff.facts(changes=[ff.permanent(), condition])
         excluded = self._excluded(facts, _analysis())
         assert excluded.groupby(level=1).sum().to_dict() == {"T1": 0, "T2": 6, "T3": 0, "T4": 0}
+
+    def test_an_operating_condition_valid_for_uplift_excludes_nothing(self) -> None:
+        """The planner counts such records valid, so v0 must keep them too."""
+        config = OperatingStateConfig(
+            site_states={"low noise": StateValidity(northing=True, waking="waking", uplift=True)}
+        )
+        condition = ff.condition(turbines=["T2"], timing=(ff.at(1), ff.at(2)), state="low noise")
+        facts = ff.facts(operating_states=config, changes=[ff.permanent(), condition])
+        assert not self._excluded(facts, _analysis()).any()
+
+    def test_an_operating_condition_valid_for_uplift_replaces_a_site_state_that_is_not(self) -> None:
+        """The record labels give such a record the condition's state, so v0 must keep it as the planner does."""
+        frame = ff.records()
+        derated = (frame.index >= ff.at(1)) & (frame.index < ff.at(2)) & (frame[ff.COLS.turbine] == "T3").to_numpy()
+        frame["state"] = np.where(derated, "derated", None)
+        config = OperatingStateConfig(
+            site_state_column="state",
+            site_states={
+                "derated": StateValidity(northing=True, waking="part waking", uplift=False),
+                "low noise": StateValidity(northing=True, waking="waking", uplift=True),
+            },
+        )
+        condition = ff.condition(turbines=["T3"], timing=(ff.at(1.5), ff.at(3)), state="low noise")
+        facts = ff.facts(frame, operating_states=config, changes=[ff.permanent(), condition])
+        excluded = self._excluded(facts, _analysis())
+        assert excluded.groupby(level=1).sum().to_dict() == {"T1": 0, "T2": 0, "T3": 3, "T4": 0}
+        valid = facts.record_labels().set_index(ff.COLS.turbine, append=True)[VALID_UPLIFT_COL]
+        assert (~valid).groupby(level=1).sum().to_dict() == excluded.groupby(level=1).sum().to_dict()
 
     def test_a_site_state_not_valid_for_uplift_excludes_its_records(self) -> None:
         frame = ff.records()

@@ -455,6 +455,18 @@ def test_a_site_state_is_read_from_its_column() -> None:
     assert (early[NORTHING_REASON_COL] == "").all()
 
 
+def test_a_site_state_only_an_operating_condition_takes_needs_no_column() -> None:
+    config = OperatingStateConfig(
+        site_states={"controller test": StateValidity(northing=True, waking="waking", uplift=False)}
+    )
+    test = condition("test", turbines=["T2"], timing=(at(1), at(2)), state="controller test")
+    labels = facts(operating_states=config, changes=[permanent(), test]).record_labels()
+    inside = ((labels.index >= at(1)) & (labels.index < at(2)) & (labels[COLS.turbine] == "T2")).to_numpy()
+    assert (labels.loc[inside, STATE_COL] == "controller test").all()
+    assert not labels.loc[inside, VALID_UPLIFT_COL].any()
+    assert labels.loc[~inside, VALID_UPLIFT_COL].all()
+
+
 def test_each_turbine_is_labelled_at_its_own_rated_power() -> None:
     frame = records()
     frame.loc[frame.index == INDEX[4], COLS.active_power] = 4500.0  # out of range at 2000 kW, in range at 3000 kW

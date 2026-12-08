@@ -23,11 +23,11 @@ from benchmarking.campaigns.real import (
     HOT_TUNEUP_UPGRADES,
     HOT_TUNEUP_UPGRADES_CAMPAIGN,
     ICING,
+    INSTALLATION_COLUMNS,
     NOISE_MODE,
     REAL_CAMPAIGNS,
-    WORKS_COLUMNS,
+    installation_table,
     label_hot_site_states,
-    works_table,
     write_real_campaign,
 )
 from benchmarking.synthetic.sources.hill_of_towie import (
@@ -44,7 +44,7 @@ from wind_up.operating_state import PARTIAL_DOWNTIME
 if TYPE_CHECKING:
     from pathlib import Path
 
-WORKS = """Turbine,First date of AeroUp works,Last date of AeroUp works
+AEROUP_DATES = """Turbine,First date of AeroUp works,Last date of AeroUp works
 T13,2021-09-23,2021-09-29
 T14,2022-08-30,2022-10-03
 """
@@ -54,7 +54,7 @@ def test_the_t13_declaration_loads(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     (data / "scada.parquet").write_bytes(b"")
-    (data / "works.csv").write_text(WORKS)
+    (data / "installation_windows.csv").write_text(AEROUP_DATES)
     (data / "turbines.csv").write_text(
         "name,latitude,longitude,rotor_diameter_m\nT13,57.50,-3.08,82\nT14,57.51,-3.08,82\n"
     )
@@ -72,8 +72,8 @@ def test_the_tuneup_declaration_loads(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     (data / "scada.parquet").write_bytes(b"")
-    aeroup = pd.read_csv(io.StringIO(WORKS + "T02,2022-07-18,2022-07-28\n"))
-    works_table(aeroup, campaign=HOT_TUNEUP_CAMPAIGN).to_csv(data / "works.csv", index=False)
+    aeroup = pd.read_csv(io.StringIO(AEROUP_DATES + "T02,2022-07-18,2022-07-28\n"))
+    installation_table(aeroup, campaign=HOT_TUNEUP_CAMPAIGN).to_csv(data / "installation_windows.csv", index=False)
     names = sorted({*HOT_TUNEUP["turbines"]["upgraded"], "T14"})
     (data / "turbines.csv").write_text(
         "name,latitude,longitude,rotor_diameter_m\n"
@@ -92,13 +92,13 @@ def test_the_tuneup_declaration_loads(tmp_path: Path) -> None:
     assert spec.exclusions == []
     deployment = (pd.Timestamp("2024-03-14 07:00", tz="UTC"), changeover)
     for turbine in spec.upgraded_turbines:
-        assert deployment in spec.works[turbine]
+        assert deployment in spec.installation_windows[turbine]
         assert spec.reach_of(turbine, deployment) == pytest.approx(spec.wake_reach_d)
-    assert "T14" not in spec.works or deployment not in spec.works["T14"]
+    assert "T14" not in spec.installation_windows or deployment not in spec.installation_windows["T14"]
 
 
 def test_the_tuneup_declared_as_two_upgrades_is_the_same_campaign(tmp_path: Path) -> None:
-    aeroup = pd.read_csv(io.StringIO(WORKS + "T02,2022-07-18,2022-07-28\n"))
+    aeroup = pd.read_csv(io.StringIO(AEROUP_DATES + "T02,2022-07-18,2022-07-28\n"))
     names = sorted({*HOT_TUNEUP["turbines"]["upgraded"], "T14"})
     specs = {}
     for campaign in (HOT_TUNEUP_CAMPAIGN, HOT_TUNEUP_UPGRADES_CAMPAIGN):
@@ -106,7 +106,7 @@ def test_the_tuneup_declared_as_two_upgrades_is_the_same_campaign(tmp_path: Path
         data = folder / "data"
         data.mkdir(parents=True)
         (data / "scada.parquet").write_bytes(b"")
-        works_table(aeroup, campaign=campaign).to_csv(data / "works.csv", index=False)
+        installation_table(aeroup, campaign=campaign).to_csv(data / "installation_windows.csv", index=False)
         (data / "turbines.csv").write_text(
             "name,latitude,longitude,rotor_diameter_m\n"
             + "".join(f"{name},{57.5 + i / 100},-3.08,82\n" for i, name in enumerate(names))
@@ -114,31 +114,31 @@ def test_the_tuneup_declared_as_two_upgrades_is_the_same_campaign(tmp_path: Path
         (folder / "campaign.yaml").write_text(yaml.safe_dump(campaign.declaration))
         specs[campaign.name] = load_declaration(folder / "campaign.yaml").spec
     short, listed = specs["hot_tuneup"], specs["hot_tuneup_upgrades"]
-    for name in ("upgraded_turbines", "upgrade_timing", "candidate_references", "works", "wake_reach_d"):
+    for name in ("upgraded_turbines", "upgrade_timing", "candidate_references", "installation_windows", "wake_reach_d"):
         assert getattr(listed, name) == getattr(short, name), name
-    for turbine, windows in short.works.items():
+    for turbine, windows in short.installation_windows.items():
         for window in windows:
             assert listed.reach_of(turbine, window) == pytest.approx(short.reach_of(turbine, window))
     assert listed.changeovers() == short.changeovers()
     assert [u["name"] for u in HOT_TUNEUP_UPGRADES["upgrades"]] == ["AeroUp", "TuneUp"]
 
 
-def test_the_works_table_holds_the_aeroup_rows_then_the_deployment() -> None:
-    aeroup = pd.read_csv(io.StringIO(WORKS))
-    table = works_table(aeroup, campaign=HOT_TUNEUP_CAMPAIGN)
-    assert list(table.columns) == list(WORKS_COLUMNS)
-    assert table["Works"].tolist() == ["AeroUp"] * 2 + ["deployment"] * 9
-    assert table.loc[table["Works"] == "AeroUp", EXPECTED_UPLIFT_PREFIX].tolist() == [0.05, 0.05]
-    deployment = table[table["Works"] == "deployment"]
+def test_the_installation_table_holds_the_aeroup_rows_then_the_deployment() -> None:
+    aeroup = pd.read_csv(io.StringIO(AEROUP_DATES))
+    table = installation_table(aeroup, campaign=HOT_TUNEUP_CAMPAIGN)
+    assert list(table.columns) == list(INSTALLATION_COLUMNS)
+    assert table["Upgrade"].tolist() == ["AeroUp"] * 2 + ["deployment"] * 9
+    assert table.loc[table["Upgrade"] == "AeroUp", EXPECTED_UPLIFT_PREFIX].tolist() == [0.05, 0.05]
+    deployment = table[table["Upgrade"] == "deployment"]
     assert set(deployment["Turbine"]) == set(HOT_TUNEUP["turbines"]["upgraded"])
-    assert set(deployment["First date of works"]) == {"2024-03-14T07:00:00Z"}
-    assert set(deployment["Last date of works"]) == {"2024-03-14T18:00:00Z"}
+    assert set(deployment["First date of installation"]) == {"2024-03-14T07:00:00Z"}
+    assert set(deployment["Last date of installation"]) == {"2024-03-14T18:00:00Z"}
     assert set(deployment[EXPECTED_UPLIFT_PREFIX]) == {0.01}
 
 
-def test_the_t13_works_table_is_the_aeroup_rows_at_the_campaigns_reach() -> None:
-    table = works_table(pd.read_csv(io.StringIO(WORKS)), campaign=HOT_AEROUP_T13_CAMPAIGN)
-    assert table["Works"].tolist() == ["AeroUp", "AeroUp"]
+def test_the_t13_installation_table_is_the_aeroup_rows_at_the_campaigns_reach() -> None:
+    table = installation_table(pd.read_csv(io.StringIO(AEROUP_DATES)), campaign=HOT_AEROUP_T13_CAMPAIGN)
+    assert table["Upgrade"].tolist() == ["AeroUp", "AeroUp"]
     assert table[EXPECTED_UPLIFT_PREFIX].isna().all()
 
 
@@ -158,7 +158,7 @@ def test_the_t13_folder_plans_sensibly(tmp_path: Path) -> None:
     assert plan.pre >= 3 * MONTH
     assert plan.post >= 3 * MONTH
     for reference in plan.power_references:
-        windows = declaration.spec.works.get(reference, [])
+        windows = declaration.spec.installation_windows.get(reference, [])
         assert all(not (w0 < plan.end and w1 > plan.start) for w0, w1 in windows)
     nearest = plan.table()["turbine"].iloc[0]
     assert nearest in plan.power_references
@@ -293,7 +293,7 @@ def test_the_t13_declaration_carries_the_site_states(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     (data / "scada.parquet").write_bytes(b"")
-    (data / "works.csv").write_text(WORKS)
+    (data / "installation_windows.csv").write_text(AEROUP_DATES)
     (data / "turbines.csv").write_text(
         "name,latitude,longitude,rotor_diameter_m\nT13,57.50,-3.08,82\nT14,57.51,-3.08,82\n"
     )

@@ -32,7 +32,7 @@ def names() -> list[str]:
 
 def _inputs() -> dict:
     return {
-        "works": {
+        "change_windows": {
             "T0": [(utc("2020-01-01"), utc("2020-01-08"))],
             "T3": [(utc("2020-10-01"), utc("2020-10-15"))],
         },
@@ -59,7 +59,7 @@ class TestPlotAnalysisTimeline:
         plan = plan_analysis(
             layout,
             turbine="T0",
-            works=inputs["works"],
+            change_windows=inputs["change_windows"],
             valid=_valid(),
             candidates=names(),
             settings=PlanSettings(min_side=1 * MONTH),

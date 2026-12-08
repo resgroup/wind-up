@@ -68,7 +68,7 @@ class SubjectRecords:
     :param reserve_references: wake contributors that may replace a candidate reference the method rules out,
         first choice first
     :param changed_turbines: each changed turbine and the times it counts as changed, the subject among them
-    :param works: the subject's installation window ``[start, end)``; no measurement uses a record inside it
+    :param changeover: the subject's changeover ``[start, end)``; no measurement uses a record inside it
     """
 
     records: pd.DataFrame
@@ -81,7 +81,7 @@ class SubjectRecords:
     coords: dict[str, tuple[float, float]] | None = None
     reserve_references: list[str] = field(default_factory=list)
     changed_turbines: ChangedTimes = field(default_factory=dict)
-    works: tuple[pd.Timestamp, pd.Timestamp] | None = None
+    changeover: tuple[pd.Timestamp, pd.Timestamp] | None = None
 
     def __post_init__(self) -> None:
         """Raise when a turbine holds two roles, or a reserve is not a wake contributor."""
@@ -281,7 +281,7 @@ def subject_records(
         coords=coords,
         reserve_references=reserves,
         changed_turbines=facts.changed_turbines(analysis, subject=subject, span=(start, span_end)),
-        works=None if modification.mode == "toggle" else modification.changeover(subject),
+        changeover=None if modification.mode == "toggle" else modification.changeover(subject),
     )
 
 

@@ -376,7 +376,7 @@ starts. Where turbines are upgraded one after another, each test turbine has its
 after periods.
 
 The periods are chosen so that enough nearby turbines stay eligible as references (step 8), from the
-campaign timeline and the labels alone: the works windows of every turbine and the records each one is
+campaign timeline and the labels alone: the change windows of every turbine and the records each one is
 valid for uplift over (step 2), never anything measured. A period's length is the test turbine's time
 valid for uplift in it, and a power reference must be valid for uplift over at least 50 % of the test turbine's
 valid records in the span by default. Longer periods are preferred, each up to a cap (24 months before
@@ -436,7 +436,7 @@ only removes and replaces, it never re-ranks.
 
 **Pass 1: the data screen.** For each candidate, the record selection of step 11 is applied to the pair
 of the test turbine and that candidate alone. The filters that apply to each turbine on its own are
-used: validity (step 11 i), works windows, waking scenario and changed turbines upwind (step 11 iii).
+used: validity (step 11 i), change windows, waking scenario and changed turbines upwind (step 11 iii).
 The filters that depend on the whole reference set, the waking configuration rules of step 11 ii,
 are not. From the records that survive, the usable hours in each period and the correlation of the
 candidate's power with the test turbine's over all usable records are computed. Correlation is
@@ -498,7 +498,7 @@ either. Nothing in Part C changes the reference set or the periods.
 
 - i. **Validity.** A record is used only if the subject turbine and every power reference are valid for
   the uplift calculation in that record (step 2, after the declarations) and none of them is inside one
-  of its own works windows. Because the references are modelled together (step 12), the loss of data is the union of
+  of its own change windows. Because the references are modelled together (step 12), the loss of data is the union of
   the references' invalid data: a record in which any one reference is in downtime is lost for all of
   them. This puts pressure against using many references, and is one side of the trade-off of
   step 8. A measurement needs a minimum of usable data in each period (96 hours by default); below
@@ -529,22 +529,22 @@ either. Nothing in Part C changes the reference set or the periods.
   doubled offshore up to 20 D. It is the largest spacing at which a wake model (FLORIS, with the gain
   taken from induction, the upper bound on wake change) puts the reference's sector-mean energy change,
   times the sector's share of a uniform rose, above 0.05 pp. A declared reach overrides it, and each
-  works window may carry its own. When it counts as changed
+  change window may carry its own. When it counts as changed
   depends on how far its change is from the test turbine's changeover:
-  - **Near** (less than 6 months between the two works windows, the default; the test turbine itself
+  - **Near** (less than 6 months between the two change windows, the default; the test turbine itself
     is always near): changed over the whole span. An upgrade can change the wake a turbine casts, so
     the rule depends only on direction and drops the same conditions from both periods: it would not
     make sense to keep records with the test turbine upwind in one period and drop them in the other.
-  - **Far**: changed only on the side of its works window away from the changeover, the window
+  - **Far**: changed only on the side of its change window away from the changeover, the window
     included. A turbine upgraded late in the after period costs only the records from the start of its
-    works; one upgraded early in the before period costs only the records until the end of its works.
+    window; one upgraded early in the before period costs only the records until the end of its window.
     The records kept see it in the state it had at the changeover. Its wake is the same in all of them,
     and dropping its upwind directions for the whole span would waste most of the data when the
     neighbours are upgraded one after another.
 
-  Each works window of a turbine is treated this way and the dropped times add up. Where the wake is
+  Each change window of a turbine is treated this way and the dropped times add up. Where the wake is
   known not to change the analyst declares a reach of 0, so the change costs no records, while the
-  turbine's other works and every other turbine's still count.
+  turbine's other change windows and every other turbine's still count.
 - iv. **Weather.** Both periods should see the same weather. For a toggle test a toggle pairing filter
   keeps a record only when the nearest valid record with the opposite toggle state is within one toggle
   cycle (the on and off durations together, by default). A prepost test has no weather matching beyond
@@ -562,7 +562,7 @@ references under every combination of weather and waking state present in the da
 retained by step 11 are used.
 
 The model is trained on the before period, unless the after period is at least 9 months long (to within
-half a month, since it starts after the works), longer than the before period and has more usable hours
+half a month, since it starts after the changeover), longer than the before period and has more usable hours
 (step 11 i): then the periods are swapped, the model is trained on the after period and predicts the
 before period. The period the model is trained on is the
 training period and the other the predicted period. Steps 13 to 15 run with the periods exchanged, so
@@ -850,7 +850,7 @@ Decided so far, on the prepost campaign matrix:
   turbines' mean error from +0.07 to −0.01 pp, within 0.1 pp at every combination of period lengths,
   and lowered the scatter at every one. Run 7 judged it as built, in the domain: i, ii and iii pass
   except the season of the upgrade (spring +0.35 pp, z 2.8), which that matrix could not tell apart
-  from the campaign, since each campaign's works fall in one season. A season study runs every
+  from the campaign, since each campaign's installations fall in one season. A season study runs every
   campaign in all four seasons to judge it within a campaign.
 - **Step 15: one shape against predicted power, cast to the other axes.** On 104 local cells of the
   matrix (Kelmarsh and Penmanshiel, in the domain) the forward shape against predicted power matched

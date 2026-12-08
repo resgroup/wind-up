@@ -24,8 +24,8 @@ The last two differ only for toggle, where the lenient training baseline adds th
 to the interleaved off-blocks. For prepost they are identical, which means the conditional step's
 deliberate use of the strict `campaign_baseline` has no effect here.
 
-Each upgraded turbine has **its own changeover**. With a works table, it is the end of that
-turbine's works window; with a declared `timing.changeover`, every turbine shares one.
+Each upgraded turbine has **its own changeover**. With an installation windows table, it is the end of that
+turbine's installation window; with a declared `timing.changeover`, every turbine shares one.
 
 Which period the model trains on follows [method step 12](v1/method.md#12-relate-the-reference-measurements-to-the-subject-turbine-measurements):
 the before period, unless the after period spans at least 9 months, is longer and holds more usable
@@ -42,20 +42,20 @@ with a warning, where it reaches beyond the SCADA record), and otherwise the spa
 
 Each upgraded turbine gets its own span and its own reference set, because a staggered rollout
 means every turbine's usable window is different. The span and the power references are chosen
-together from the works windows and the records each turbine is valid for uplift over, never from anything
-measured: a candidate is eligible when it is valid for uplift over at least 50 % of the test turbine's valid records in the span and has no works
+together from the change windows and the records each turbine is valid for uplift over, never from anything
+measured: a candidate is eligible when it is valid for uplift over at least 50 % of the test turbine's valid records in the span and has no change window
 inside it, and the span
 is the one that keeps the nearest candidates eligible with the longest sides. A turbine no viable
 span can be found for is reported under `unplanned` and left out of the farm headline. The rules,
 the ranking and the settings are in [how the analysis period is chosen](analysis-period-and-reference-selection.md).
 
-## Exclusions, operating state overrides and works windows
+## Exclusions, operating state overrides and installation windows
 
 Three declarations change what a turbine's records are used for:
 
 | kind | effect | stays in the frame |
 |---|---|---|
-| the turbine's own **works window** | its data is never usable | no |
+| the turbine's own **installation window** | its data is never usable | no |
 | an **exclusion**, the turbine's own or farm-wide | its records are labelled missing: the data is wrong | yes |
 | a **operating state override**, the turbine's own or farm-wide | its records take the named state, with that state's validity; a missing record stays missing | yes |
 
