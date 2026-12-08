@@ -882,8 +882,8 @@ def _excluded_records(
 ) -> np.ndarray:
     """Return a mask over the facts' records of those v0 must leave out.
 
-    A record a label or a data issue withholds from the uplift; one whose site state is not valid
-    for uplift; one inside an operating condition whose state is not valid for uplift; with
+    A record a label or a data issue withholds from the uplift; one whose site state, or the state
+    an operating condition gives it in its place, is not valid for uplift; with
     ``analysis_labels``, a subject's record the analysis's labels leave out; and, from the first
     upgraded timestamp, a record of a turbine in a spell of neither state of a modification.
     """
@@ -894,16 +894,7 @@ def _excluded_records(
     for label in facts.labels:
         if UPLIFT in label.withholds:
             exclude |= records[label.column].to_numpy(dtype=bool)
-    config = facts.operating_states
-    not_uplift = {name for name, validity in config.validity().items() if not validity.uplift}
-    if config.site_state_column is not None:
-        exclude |= records[config.site_state_column].isin(not_uplift).to_numpy()
-    for change in facts.changes:
-        if (change.kind == OPERATING_CONDITION and change.operating_state in not_uplift) or (
-            change.kind == DATA_ISSUE and UPLIFT in change.withholds
-        ):
-            for who, a, b in change.declared_windows():
-                exclude |= _in_window(index, a, b) & ((turbines == who) if who is not None else True)
+    exclude |= _state_or_data_issue_excluded(facts, index=index, turbines=turbines)
     if analysis_labels:
         exclude |= _left_out_by_analysis(facts, analysis)
     for other in facts.modifications:
@@ -912,6 +903,26 @@ def _excluded_records(
                 if b > first:
                     exclude |= _in_window(index, max(a, first), b) & (turbines == who)
     return exclude
+
+
+def _state_or_data_issue_excluded(facts: WindFarmFacts, *, index: pd.DatetimeIndex, turbines: np.ndarray) -> np.ndarray:
+    """Return a mask of the records in a site or operating-condition state not valid for uplift, or a data issue."""
+    config = facts.operating_states
+    not_uplift = [name for name, validity in config.validity().items() if not validity.uplift]
+    state = np.full(len(turbines), None, dtype=object)
+    if config.site_state_column is not None:
+        state = facts.records[config.site_state_column].to_numpy(dtype=object).copy()
+    exclude = np.zeros(len(turbines), dtype=bool)
+    for change in facts.changes:
+        if change.kind not in (OPERATING_CONDITION, DATA_ISSUE):
+            continue
+        for who, a, b in change.declared_windows():
+            inside = _in_window(index, a, b) & ((turbines == who) if who is not None else True)
+            if change.kind == OPERATING_CONDITION:
+                state[inside] = change.operating_state
+            elif UPLIFT in change.withholds:
+                exclude |= inside
+    return exclude | np.isin(state, not_uplift)
 
 
 def _in_window(index: pd.DatetimeIndex, start: pd.Timestamp, end: pd.Timestamp) -> np.ndarray:

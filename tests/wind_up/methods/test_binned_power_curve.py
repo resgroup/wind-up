@@ -22,7 +22,7 @@ from wind_up.labels import Label
 from wind_up.method import MethodConfigurationError
 from wind_up.methods import binned_power_curve
 from wind_up.methods.binned_power_curve import EXCLUDE_ROW_COL, BinnedPowerCurveMethod, v0_records
-from wind_up.operating_state import OperatingStateConfig, StateValidity
+from wind_up.operating_state import VALID_UPLIFT_COL, OperatingStateConfig, StateValidity
 from wind_up.toggle import ToggleSchedule
 from wind_up_v0.constants import TIMESTAMP_COL, DataColumns
 from wind_up_v0.interface import AssessmentInputs, PrePostSplitter
@@ -420,6 +420,25 @@ class TestExcludedRecords:
         condition = ff.condition(turbines=["T2"], timing=(ff.at(1), ff.at(2)), state="low noise")
         facts = ff.facts(operating_states=config, changes=[ff.permanent(), condition])
         assert not self._excluded(facts, _analysis()).any()
+
+    def test_an_operating_condition_valid_for_uplift_replaces_a_site_state_that_is_not(self) -> None:
+        """The record labels give such a record the condition's state, so v0 must keep it as the planner does."""
+        frame = ff.records()
+        derated = (frame.index >= ff.at(1)) & (frame.index < ff.at(2)) & (frame[ff.COLS.turbine] == "T3").to_numpy()
+        frame["state"] = np.where(derated, "derated", None)
+        config = OperatingStateConfig(
+            site_state_column="state",
+            site_states={
+                "derated": StateValidity(northing=True, waking="part waking", uplift=False),
+                "low noise": StateValidity(northing=True, waking="waking", uplift=True),
+            },
+        )
+        condition = ff.condition(turbines=["T3"], timing=(ff.at(1.5), ff.at(3)), state="low noise")
+        facts = ff.facts(frame, operating_states=config, changes=[ff.permanent(), condition])
+        excluded = self._excluded(facts, _analysis())
+        assert excluded.groupby(level=1).sum().to_dict() == {"T1": 0, "T2": 0, "T3": 3, "T4": 0}
+        valid = facts.record_labels().set_index(ff.COLS.turbine, append=True)[VALID_UPLIFT_COL]
+        assert (~valid).groupby(level=1).sum().to_dict() == excluded.groupby(level=1).sum().to_dict()
 
     def test_a_site_state_not_valid_for_uplift_excludes_its_records(self) -> None:
         frame = ff.records()
