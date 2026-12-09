@@ -623,8 +623,9 @@ def plan_toggle(
         raise ValueError(msg)
     references = tuple(timeline.usable_eligible(start, end))
     if not references and references_required:
+        reasons = "; ".join(f"{other}: {timeline.why_not(other, start=start, end=end)}" for other in timeline.ranked)
         msg = f"{turbine}: no candidate is an eligible power reference over its toggle {start}..{end}"
-        raise ValueError(msg)
+        raise ValueError(f"{msg} ({reasons})" if reasons else msg)
     waking_only = {
         other: timeline.why_not(other, start=start, end=end)
         for other in timeline.distances_d

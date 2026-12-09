@@ -339,7 +339,8 @@ analysis; `combine_placebos` gives the placebo turbines' uplift together.
 
 `facts.plan(analysis)` gives each subject its span and power references from the change timelines,
 and returns a `Plans`: `plans` (subject to `AnalysisPlan`), `unplanned` (subject to the reason) and
-`warnings`.
+`warnings`. In a prepost analysis, subjects that share a changeover and power references are given
+one span where that adds no valid record to any of them, so a method compares them together.
 
 To inspect how an analysis is set up, read three files. `facts.write_timeline(out_dir)` writes
 `timeline.csv`, every turbine's changes as wind-up resolved them. `facts.write_validity(out_dir)`
@@ -412,7 +413,7 @@ planner's reason as a high warning.
 | `analysis` | The analysis answered |
 | `aep_uplift`, `aep_sigma` | The subjects' uplift in annual energy, together, as a fraction, and its 1-sigma |
 | `campaign_uplift`, `campaign_sigma` | The subjects' uplift over the records compared, and its 1-sigma |
-| `per_turbine` | One row per subject, then per placebo turbine: `turbine`, the four figures, `actual_energy`, `hours_on`, `hours_off`, `placebo`, and `placebo_for`, the subjects whose plan a placebo row used. A turbine that could not be measured is a row of NaN |
+| `per_turbine` | One row per subject, then per placebo turbine: `turbine`, the four figures, `actual_energy`, `hours_on`, `hours_off`, `placebo`, and `placebo_for`, the subjects whose plan a placebo row used. A turbine that could not be measured is a row of NaN. `BinnedPowerCurveMethod` adds what it made each sigma from: `aep_sigma_test`, the turbine's own, and `aep_sigma_ref`, the reference-vs-reference floor of its group, with the `campaign_` ones; the sigma is the larger |
 | `per_reference` | One row per subject and reference, from a method that works pairwise |
 | `by_condition` | Per-condition estimates: `condition`, `condition_bin`, `p50_uplift` and optionally `sigma_uplift` |
 | `labeled_rows` | Every subject's records with the method's selection |

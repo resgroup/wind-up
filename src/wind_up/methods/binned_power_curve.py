@@ -119,6 +119,9 @@ COMBINE_STEP = 16
 
 LT_WEEK_BEFORE_TOGGLE = pd.Timedelta(days=7)
 
+# The per-turbine table's columns: every method's, then what v0 made each sigma from.
+_COLUMNS = (*PER_TURBINE_COLUMNS, "aep_sigma_test", "aep_sigma_ref", "campaign_sigma_test", "campaign_sigma_ref")
+
 # v0's fields that have no default and are not facts.
 REQUIRED_OPTIONS = ("years_for_lt_distribution", "years_for_detrend", "ws_bin_width")
 
@@ -253,7 +256,9 @@ class BinnedPowerCurveMethod:
     ) -> AnalysisOutput:
         """Run v0 once per uplift the analysis reports, per group of subjects with one plan, and give its results.
 
-        A subject's row is its group's result for it, with v0's ``sigma_test``. In a prepost analysis
+        A subject's row is its group's result for it, with v0's ``sigma``: its own ``sigma_test``, no less
+        than its group's ``sigma_ref``. Both are beside it, as ``aep_sigma_test`` and ``aep_sigma_ref`` or
+        the ``campaign_`` ones. In a prepost analysis
         each reference v0 tested against the group's other references is a placebo row. In a toggle
         analysis each turbine with placebo timing is one, for every subject, from the first group v0
         tested it in; one v0 did not test, which it does only with more than one reference, stays a
@@ -265,7 +270,7 @@ class BinnedPowerCurveMethod:
         groups = _groups(planned.plans, subjects=subjects)
         toggle = mode_of(facts, analysis) == TOGGLE
         warnings: list[AnalysisWarning] = [*facts.warnings(), *planned.warnings, *self._northing_warnings(facts)]
-        empty = {c: np.nan for c in PER_TURBINE_COLUMNS if c not in ("turbine", "placebo", "placebo_for")}
+        empty = {c: np.nan for c in _COLUMNS if c not in ("turbine", "placebo", "placebo_for")}
         rows = {t: {"turbine": t, **empty, "placebo": False, "placebo_for": None} for t in subjects}
         placebo_rows: dict[tuple[str, str], dict[str, Any]] = {}
         declared_for = ", ".join(subjects)
@@ -314,7 +319,7 @@ class BinnedPowerCurveMethod:
                     placebo_for=declared_for if toggle else ", ".join(members),
                     warnings=warnings,
                 )
-        per_turbine = pd.DataFrame([*rows.values(), *placebo_rows.values()], columns=list(PER_TURBINE_COLUMNS)).astype(
+        per_turbine = pd.DataFrame([*rows.values(), *placebo_rows.values()], columns=list(_COLUMNS)).astype(
             {"placebo": bool}
         )
         headline = self._headline(
@@ -1031,7 +1036,7 @@ def _fill_placebos(
             message = f"{PLACEBO_NOT_MEASURED}v0 tested no placebo for the {report} uplift"
             warnings.append(AnalysisWarning(severity="medium", step=MEASURE_STEP, turbine=turbine, message=message))
             continue
-        empty = {c: np.nan for c in PER_TURBINE_COLUMNS if c not in ("turbine", "placebo", "placebo_for")}
+        empty = {c: np.nan for c in _COLUMNS if c not in ("turbine", "placebo", "placebo_for")}
         row = rows.setdefault(
             (turbine, placebo_for), {"turbine": turbine, **empty, "placebo": True, "placebo_for": placebo_for}
         )
@@ -1041,9 +1046,11 @@ def _fill_placebos(
 
 
 def _fill(row: dict[str, Any], *, report: str, result: pd.Series, pairs: pd.DataFrame, turbine: str) -> None:
-    """Write one turbine's v0 result for ``report`` into its per-turbine row, with its own sigma."""
+    """Write one turbine's v0 result for ``report`` into its per-turbine row, with its own sigma and what made it."""
     row[f"{report}_uplift"] = float(result["p50_uplift"])
-    row[f"{report}_sigma"] = float(result["sigma_test"])
+    row[f"{report}_sigma"] = float(result["sigma"])
+    row[f"{report}_sigma_test"] = float(result["sigma_test"])
+    row[f"{report}_sigma_ref"] = float(result.get("sigma_ref", np.nan))
     own = pairs[pairs["test_wtg"] == turbine]
     row["hours_on"] = float(own["pp_valid_hours_post"].min())
     row["hours_off"] = float(own["pp_valid_hours_pre"].min())
