@@ -180,6 +180,17 @@ def test_regression_leg_takes_more_references_than_the_subset_search() -> None:
     assert np.isfinite(out.sigma_overall)
 
 
+def test_regression_leg_reads_no_more_than_its_cap_of_references() -> None:
+    scada, toggle_df = _campaign(6, days=28)
+    capped = _measure(scada, toggle_df, reference_leg="regression", regression_max_references=3)
+    kept = scada[scada["device_id"].isin(["T0", "R1", "R2", "R3"])]
+    first_three = _measure(kept, toggle_df, reference_leg="regression")
+    every = _measure(scada, toggle_df, reference_leg="regression")
+    assert capped.p50_overall == first_three.p50_overall
+    assert capped.sigma_overall == first_three.sigma_overall
+    assert capped.p50_overall != every.p50_overall
+
+
 def test_a_reference_outage_costs_the_regression_leg_no_rows() -> None:
     scada, toggle_df = _campaign(2)
     holed = scada.copy()
@@ -200,6 +211,7 @@ def test_a_reference_outage_costs_the_regression_leg_no_rows() -> None:
         {"regression_covariates": ("pitch",)},
         {"regression_ridge": -0.1},
         {"regression_regimes": (0.6, 0.25)},
+        {"regression_max_references": 0},
     ],
 )
 def test_bad_regression_options_are_refused(options: dict[str, object]) -> None:

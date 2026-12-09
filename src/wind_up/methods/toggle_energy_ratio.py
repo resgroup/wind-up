@@ -341,8 +341,8 @@ class ToggleEnergyRatioMethod:
         carry them, so :meth:`estimate` refuses the option.
     :param reference_leg: how the references are used. ``"subsets"`` (default) is the reference-sum leg
         on its best subset, blended with the block leg. ``"regression"`` is the regression leg alone
-        (see the module docstring): every reference, each with fitted weights, no subset search, no
-        blend and no limit on the number of references; a reference outage costs the estimate no rows.
+        (see the module docstring): the first ``regression_max_references`` references given, each
+        with fitted weights, no subset search and no blend; a reference outage costs the estimate no rows.
     :param regression_ridge: the regression leg's shrinkage of its reference weights, as a fraction of
         the data's own information about each.
     :param regression_regimes: the regression leg fits its weights separately between these fractions
@@ -350,6 +350,8 @@ class ToggleEnergyRatioMethod:
     :param regression_covariates: further reference signals the regression leg reads, of
         ``"wind_speed"`` (the ``wind_speed`` column role) and ``"direction"`` (``nacelle_position``).
         Only the references' signals are read, never the test turbine's.
+    :param regression_max_references: the most references the regression leg reads, which bounds its
+        memory on a large farm.
     """
 
     name: str = "toggle_energy_ratio"
@@ -368,6 +370,7 @@ class ToggleEnergyRatioMethod:
     regression_ridge: float = 0.03
     regression_regimes: tuple[float, ...] = (0.25, 0.6, 0.9)
     regression_covariates: tuple[str, ...] = ()
+    regression_max_references: int = 10
     _columns: ColumnSchema | None = field(default=None, init=False, repr=False)
     _given_cycle: pd.Timedelta | None = field(default=None, init=False, repr=False)
     _given_datum: pd.Timestamp | None = field(default=None, init=False, repr=False)
@@ -408,6 +411,9 @@ class ToggleEnergyRatioMethod:
             raise ValueError(msg)
         if not (np.isfinite(self.regression_ridge) and self.regression_ridge >= 0):
             msg = f"{self.name}: regression_ridge must be finite and not negative, got {self.regression_ridge}"
+            raise ValueError(msg)
+        if self.regression_max_references < 1:
+            msg = f"{self.name}: regression_max_references must be at least 1, got {self.regression_max_references}"
             raise ValueError(msg)
         if list(self.regression_regimes) != sorted(set(self.regression_regimes)):
             msg = f"{self.name}: regression_regimes must be increasing, got {self.regression_regimes}"
@@ -649,7 +655,7 @@ class ToggleEnergyRatioMethod:
                 block=block,
                 datum=datum,
                 rows=rows,
-                refs=mi.references_among(wide_all.columns),
+                refs=mi.references_among(wide_all.columns)[: self.regression_max_references],
             )
         elif n_refs_available:
             components[_REFERENCE_LEG], subsets = self._choose_references(
@@ -1464,7 +1470,7 @@ class ToggleEnergyRatioMethod:
 
         if self.save_plots:
             # Scatter and ratio plots of one leg's own rows against its own reference.
-            shown = components.get(_REFERENCE_LEG, components[_BLOCK_LEG])
+            shown = components[_REFERENCE_LEG if _REFERENCE_LEG in components else _BLOCK_LEG]
             _save_plots(
                 run_dir / "plots",
                 wide=wide,
