@@ -9,6 +9,7 @@ modification of the subject bounds its span, and ``AnalysisSpec.period`` bounds 
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -21,7 +22,7 @@ from wind_up.analysis_warnings import AnalysisWarning
 from wind_up.operating_state import VALID_UPLIFT_COL
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from wind_up.analysis import AnalysisSpec
     from wind_up.change import Change, Window
@@ -168,7 +169,7 @@ def plan_subjects(
     plans: dict[str, AnalysisPlan] = {}
     unplanned: dict[str, str] = {}
     warnings: list[AnalysisWarning] = []
-    searched: dict[str, pd.Series] = {}
+    searched: dict[str, tuple[pd.Series, Callable[..., AnalysisPlan]]] = {}
     for subject in facts.subjects_of(analysis):
         candidates = _candidates(facts, analysis, subject=subject)
         switches = sorted(
@@ -194,19 +195,21 @@ def plan_subjects(
             else:
                 window = None
                 changeover = _changeover(measured, subject=subject, within=analysis.period)
-            if span is None and window is None and subject in own_valid.columns:
-                searched[subject] = own_valid[subject]
             if span is not None or window is None:
-                plans[subject] = plan_analysis(
+                search = partial(
+                    plan_analysis,
                     layout,
                     turbine=subject,
                     change_windows={**change_windows, subject: [changeover]},
                     valid=_bounded(own_valid, subject=subject, changeover=changeover, switches=switches),
                     candidates=candidates,
-                    span=span,
-                    allow_change_overlap=candidates if span is not None and force_references else (),
                     settings=analysis.plan_settings,
                 )
+                plans[subject] = search(
+                    span=span, allow_change_overlap=candidates if span is not None and force_references else ()
+                )
+                if span is None and subject in own_valid.columns:
+                    searched[subject] = (own_valid[subject], search)
             else:
                 stretch, left_out = _longest_stretch(window, switches=switches)
                 if left_out:
@@ -231,34 +234,45 @@ def plan_subjects(
             unplanned[subject] = str(error)
             message = f"{subject} could not be planned: {error}"
             warnings.append(AnalysisWarning(severity="high", step=PLAN_STEP, turbine=subject, message=message))
-    plans = _sharing_spans(plans, valid=searched)
+    plans = _sharing_spans(plans, searched=searched)
     if analysis.period[1] is not None:
         plans = {t: replace(p, end=min(p.end, analysis.period[1])) for t, p in plans.items()}
     return Plans(plans=plans, unplanned=unplanned, warnings=tuple(warnings))
 
 
-def _sharing_spans(plans: dict[str, AnalysisPlan], *, valid: Mapping[str, pd.Series]) -> dict[str, AnalysisPlan]:
+def _sharing_spans(
+    plans: dict[str, AnalysisPlan],
+    *,
+    searched: Mapping[str, tuple[pd.Series, Callable[..., AnalysisPlan]]],
+) -> dict[str, AnalysisPlan]:
     """Return ``plans`` with one span for those sharing a changeover and power references, where it costs nothing.
 
     Among such plans, one's start moves to the earliest and its end to the latest when its subject has no
-    record valid for uplift in between. Only the subjects in ``valid`` are moved: timestamps to whether
-    the subject's record is valid for uplift.
+    record valid for uplift in between and the wider span gives it the same power references and valid
+    time. Only the subjects in ``searched`` are moved: each with its valid records by timestamp, and
+    what plans it over a span.
     """
     sharing: dict[tuple, list[str]] = {}
     for subject, plan in plans.items():
-        if subject in valid:
+        if subject in searched:
             sharing.setdefault((plan.changeover, frozenset(plan.power_references)), []).append(subject)
     out = dict(plans)
     for members in sharing.values():
         start = min(plans[m].start for m in members)
         end = max(plans[m].end for m in members)
         for member in members:
-            plan, own = plans[member], valid[member]
+            plan, (own, plan_over) = plans[member], searched[member]
             times = pd.DatetimeIndex(own.index)
             start_for = plan.start if own[(times >= start) & (times < plan.start)].any() else start
             end_for = plan.end if own[(times >= plan.end) & (times < end)].any() else end
-            if (start_for, end_for) != (plan.start, plan.end):
-                out[member] = replace(plan, start=start_for, end=end_for)
+            if (start_for, end_for) == (plan.start, plan.end):
+                continue
+            try:
+                wider = replace(plan_over(span=(start_for, end_for)), declared=False)
+            except ValueError:
+                continue
+            if (wider.power_references, wider.pre, wider.post) == (plan.power_references, plan.pre, plan.post):
+                out[member] = wider
     return out
 
 

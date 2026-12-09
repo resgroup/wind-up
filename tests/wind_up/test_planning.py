@@ -323,3 +323,18 @@ def test_subjects_sharing_a_changeover_and_references_share_a_span_despite_a_mis
     assert plans["T1"].power_references == plans["T2"].power_references
     assert (plans["T1"].start, plans["T1"].end) == (plans["T2"].start, plans["T2"].end)
     assert plans["T1"].post == plans["T2"].post - HOUR
+
+
+def test_a_plan_moved_to_a_shared_span_describes_its_candidates_over_that_span() -> None:
+    """Pins a widened plan still listing as a reserve a candidate whose change window is in the added days."""
+    blades = modification(turbines=["T1", "T2"], timing=day(150))
+    other = modification(name="other", turbines=["T5"], timing=day(199))
+    made = farm(blades, other, days=200)
+    late = (made.records[COLS.turbine] == "T1") & (made.records.index >= day(198))
+    shorter = dataclasses.replace(made, records=made.records[~late])
+    plan = shorter.plan(analysis(references=["T3", "T4", "T5"])).plans["T1"]
+    assert plan.end == day(200)
+    assert plan.power_references == ("T3", "T4")
+    assert "T5" not in plan.reserves
+    assert "change window" in plan.waking_only["T5"]
+    assert not plan.declared
