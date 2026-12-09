@@ -30,6 +30,16 @@ drift), which is what the blend exploits; their bootstraps share their block dra
 sigma includes the legs' correlation (:func:`wind_up.block_bootstrap.combine_estimates`).
 With no reference turbine at all the estimate is the block leg alone.
 
+**The regression leg.** With ``reference_leg="regression"`` the estimate is one leg instead
+(:mod:`wind_up.methods.toggle_regression`): each used row is compared against its cycle's mean test power
+plus fitted weights times the references' signals, each centred on its own cycle mean. The weights are a
+least-squares fit of the cycles' on-minus-off test power on the cycles' on-minus-off reference signals, a
+set per power regime, shrunk a little toward zero. With every weight at zero this is the block leg, so
+there is no blend; there is no subset search and no limit on the number of references, and a reference's
+missing records cost the leg no rows. The weights are fitted once, on the campaign's own cycles, and the
+resamples hold them fixed; every sigma and resample spread of the leg is widened by ``1 / (1 - p / n)``, for
+the ``p`` degrees of freedom the fit spent on ``n`` cycles, which is what holding them fixed leaves out.
+
 **Decisions on permuted labels.** The two data-driven decisions, the subset choice and the blend
 weights, are judged on a bootstrap of the same rows with the on/off labels shuffled within each
 toggle cycle: the same noise, blind to how it happened to split between the states. Ranking on
@@ -99,6 +109,12 @@ from wind_up.filtering import blank_missing
 from wind_up.labels import OFF, ON
 from wind_up.layout import ROTOR_DIAMETER_COL
 from wind_up.method import MethodConfigurationError
+from wind_up.methods.toggle_regression import (
+    REGRESSION_COVARIATES,
+    inflate_bootstrap,
+    reference_frame,
+    regression_reference_total,
+)
 from wind_up.operating_state import VALID_UPLIFT_COL
 from wind_up.planning import mode_of, write_for_inspection
 from wind_up.subject import (
@@ -157,6 +173,7 @@ _MAX_REFS_FOR_SUBSETS = 8
 _BIN_POWERS = ("baseline", "both_states", "cycle")
 # Joins a named bin set's condition to a bin's name in a cell name.
 _SET_SEP = "|"
+_REFERENCE_LEGS = ("subsets", "regression")
 
 logger = logging.getLogger(__name__)
 
@@ -322,6 +339,19 @@ class ToggleEnergyRatioMethod:
     :param keep_resamples: return the resampled uplifts of every cell, from the bootstrap and from the
         cycle-swapped draws, on the measurement :meth:`measure` returns. An analysis output does not
         carry them, so :meth:`estimate` refuses the option.
+    :param reference_leg: how the references are used. ``"subsets"`` (default) is the reference-sum leg
+        on its best subset, blended with the block leg. ``"regression"`` is the regression leg alone
+        (see the module docstring): the first ``regression_max_references`` references given, each
+        with fitted weights, no subset search and no blend; a reference outage costs the estimate no rows.
+    :param regression_ridge: the regression leg's shrinkage of its reference weights, as a fraction of
+        the data's own information about each.
+    :param regression_regimes: the regression leg fits its weights separately between these fractions
+        of the subject's rated power of the cycle's mean power; one set of weights without a rating.
+    :param regression_covariates: further reference signals the regression leg reads, of
+        ``"wind_speed"`` (the ``wind_speed`` column role) and ``"direction"`` (``nacelle_position``).
+        Only the references' signals are read, never the test turbine's.
+    :param regression_max_references: the most references the regression leg reads, which bounds its
+        memory on a large farm.
     """
 
     name: str = "toggle_energy_ratio"
@@ -336,6 +366,11 @@ class ToggleEnergyRatioMethod:
     power_band: tuple[float, float] | None = None
     power_bin_sets: Mapping[str, Sequence[float]] | None = None
     keep_resamples: bool = False
+    reference_leg: Literal["subsets", "regression"] = "subsets"
+    regression_ridge: float = 0.03
+    regression_regimes: tuple[float, ...] = (0.25, 0.6, 0.9)
+    regression_covariates: tuple[str, ...] = ()
+    regression_max_references: int = 10
     _columns: ColumnSchema | None = field(default=None, init=False, repr=False)
     _given_cycle: pd.Timedelta | None = field(default=None, init=False, repr=False)
     _given_datum: pd.Timestamp | None = field(default=None, init=False, repr=False)
@@ -364,6 +399,25 @@ class ToggleEnergyRatioMethod:
             if not (np.isfinite(lo) and np.isfinite(hi) and lo < hi):
                 msg = f"{self.name}: power_band must be finite (lo, hi] with lo < hi, got {self.power_band}"
                 raise ValueError(msg)
+        self._check_regression_options()
+
+    def _check_regression_options(self) -> None:
+        if self.reference_leg not in _REFERENCE_LEGS:
+            msg = f"{self.name}: reference_leg must be one of {_REFERENCE_LEGS}, got {self.reference_leg!r}"
+            raise ValueError(msg)
+        unknown = [c for c in self.regression_covariates if c not in REGRESSION_COVARIATES]
+        if unknown:
+            msg = f"{self.name}: regression_covariates {unknown} are not among {REGRESSION_COVARIATES}"
+            raise ValueError(msg)
+        if not (np.isfinite(self.regression_ridge) and self.regression_ridge >= 0):
+            msg = f"{self.name}: regression_ridge must be finite and not negative, got {self.regression_ridge}"
+            raise ValueError(msg)
+        if self.regression_max_references < 1:
+            msg = f"{self.name}: regression_max_references must be at least 1, got {self.regression_max_references}"
+            raise ValueError(msg)
+        if list(self.regression_regimes) != sorted(set(self.regression_regimes)):
+            msg = f"{self.name}: regression_regimes must be increasing, got {self.regression_regimes}"
+            raise ValueError(msg)
 
     def estimate(self, facts: WindFarmFacts, analyses: Sequence[AnalysisSpec]) -> list[AnalysisOutput]:
         """Answer each analysis of a toggled modification in ``facts``, one output per analysis, in order.
@@ -590,7 +644,20 @@ class ToggleEnergyRatioMethod:
         components: dict[str, _Estimate] = {}
         subsets: pd.DataFrame | None = None
         n_refs_available = len(mi.references_among(wide_all.columns))
-        if n_refs_available:
+        regression = bool(n_refs_available) and self.reference_leg == "regression"
+        if regression:
+            components[_REFERENCE_LEG] = self._component(
+                mi,
+                mode=_REFERENCE_LEG,
+                wide_all=wide_all,
+                test=test,
+                timebase=timebase,
+                block=block,
+                datum=datum,
+                rows=rows,
+                refs=mi.references_among(wide_all.columns)[: self.regression_max_references],
+            )
+        elif n_refs_available:
             components[_REFERENCE_LEG], subsets = self._choose_references(
                 mi, wide_all=wide_all, test=test, timebase=timebase, block=block, datum=datum, rows=rows
             )
@@ -603,23 +670,30 @@ class ToggleEnergyRatioMethod:
                 test,
                 _BLOCK_LEG,
             )
-        components[_BLOCK_LEG] = self._component(
-            mi,
-            mode=_BLOCK_LEG,
-            wide_all=wide_all,
-            test=test,
-            timebase=timebase,
-            block=block,
-            datum=datum,
-            rows=rows,
-        )
-        est = (
-            _combine(
-                components[_REFERENCE_LEG], components[_BLOCK_LEG], upgraded=rows.upgraded, bin_sets=self._bin_sets()
+        if regression:
+            # The regression leg holds the block leg within it (every weight at zero), so it stands alone.
+            est = components[_REFERENCE_LEG]
+        else:
+            components[_BLOCK_LEG] = self._component(
+                mi,
+                mode=_BLOCK_LEG,
+                wide_all=wide_all,
+                test=test,
+                timebase=timebase,
+                block=block,
+                datum=datum,
+                rows=rows,
             )
-            if _REFERENCE_LEG in components
-            else components[_BLOCK_LEG]
-        )
+            est = (
+                _combine(
+                    components[_REFERENCE_LEG],
+                    components[_BLOCK_LEG],
+                    upgraded=rows.upgraded,
+                    bin_sets=self._bin_sets(),
+                )
+                if _REFERENCE_LEG in components
+                else components[_BLOCK_LEG]
+            )
 
         ref_set = set(est.refs)
         wide = wide_all[[c for c in wide_all.columns if c == test or c in ref_set]]
@@ -695,15 +769,29 @@ class ToggleEnergyRatioMethod:
         test_pw = wide[test].to_numpy(dtype=float)
         campaign = baseline | rows.upgraded
         ids = block_ids(wide.index, start=datum, block=block) if block is not None and campaign.any() else None
-        both_states = mode == _BLOCK_LEG or self.bin_power == "cycle"
-        selection = self._selection(mi, wide=wide, test=test, refs=refs, rows=rows, ids=ids, both_states=both_states)
+        # The regression leg reads a reference row by row, so the references filter no rows of it.
+        regression = mode == _REFERENCE_LEG and self.reference_leg == "regression"
+        both_states = mode == _BLOCK_LEG or regression or self.bin_power == "cycle"
+        selection = self._selection(
+            mi,
+            wide=wide,
+            test=test,
+            refs=[] if regression else refs,
+            rows=rows,
+            ids=ids,
+            both_states=both_states,
+        )
         used = selection.blocked.to_numpy()
-        ref_total = self._reference_total(mode=mode, wide=wide, refs=refs, test_pw=test_pw, used=used, ids=ids)
+        ref_total, inflation = (
+            self._regression_total(mi, wide=wide, test_pw=test_pw, refs=refs, used=used, rows=rows, ids=ids)
+            if regression
+            else (self._reference_total(mode=mode, wide=wide, refs=refs, test_pw=test_pw, used=used, ids=ids), 1.0)
+        )
 
         rho_base = _rho(test_pw, ref_total, used & baseline)
         rho_up = _rho(test_pw, ref_total, used & rows.upgraded)
         label = self._bin_power(
-            mode=mode,
+            mode=_BLOCK_LEG if regression else mode,
             test_pw=test_pw,
             ref_total=ref_total,
             baseline=used & baseline,
@@ -755,6 +843,7 @@ class ToggleEnergyRatioMethod:
                 baseline=base,
                 membership=membership,
                 timebase=timebase,
+                inflation=inflation,
             )
 
         boot = _run_bootstrap(rows.upgraded, baseline) if with_actual and np.isfinite(uplift) else None
@@ -779,6 +868,7 @@ class ToggleEnergyRatioMethod:
                 upgraded=rows.upgraded,
                 baseline=baseline,
                 membership=membership,
+                inflation=inflation,
             )
         uplift_by_cell = {_OVERALL: uplift}
         if per_bin is not None:
@@ -823,10 +913,14 @@ class ToggleEnergyRatioMethod:
         upgraded: npt.NDArray[np.bool_],
         baseline: npt.NDArray[np.bool_],
         membership: dict[str, npt.NDArray[np.bool_]],
+        inflation: float = 1.0,
     ) -> dict[str, npt.NDArray[np.float64]]:
-        """Per cell, the uplift of the used records with the labels of random campaign cycles swapped."""
+        """Per cell, the uplift of the used records with the labels of random campaign cycles swapped.
+
+        The draws scatter about zero; ``inflation`` widens them as it widens the bootstrap's (the regression leg).
+        """
         used_idx = np.flatnonzero(used)
-        return cycle_swapped_uplift(
+        draws = cycle_swapped_uplift(
             test_power=test_pw[used_idx],
             ref_total=ref_total[used_idx],
             upgraded=upgraded[used_idx],
@@ -836,6 +930,7 @@ class ToggleEnergyRatioMethod:
             n_resamples=self.n_resamples,
             seed=self.bootstrap_seed,
         )
+        return draws if inflation == 1.0 else {cell: values * inflation for cell, values in draws.items()}
 
     def _choose_references(
         self,
@@ -976,6 +1071,7 @@ class ToggleEnergyRatioMethod:
         baseline: npt.NDArray[np.bool_],
         membership: dict[str, npt.NDArray[np.bool_]],
         timebase: pd.Timedelta,
+        inflation: float = 1.0,
     ) -> BootstrapResult:
         """Run the circular block bootstrap over the used records of the campaign.
 
@@ -985,7 +1081,7 @@ class ToggleEnergyRatioMethod:
         """
         used_idx = np.flatnonzero(used)
         campaign = upgraded | baseline
-        return bootstrap_ratio_uplift(
+        result = bootstrap_ratio_uplift(
             times=index[used_idx],
             test_power=test_pw[used_idx],
             ref_total=ref_total[used_idx],
@@ -999,6 +1095,7 @@ class ToggleEnergyRatioMethod:
             n_resamples=self.n_resamples,
             seed=self.bootstrap_seed,
         )
+        return inflate_bootstrap(result, inflation)
 
     def _conditional_frame(
         self,
@@ -1133,6 +1230,56 @@ class ToggleEnergyRatioMethod:
         block_test = _block_sum(ids, test_pw, used)
         n_used = pd.Series(used.astype(float)).groupby(ids).sum()
         return _per_row(ids, block_test / n_used.reindex(block_test.index))
+
+    def _regression_total(
+        self,
+        mi: SubjectRecords,
+        *,
+        wide: pd.DataFrame,
+        test_pw: npt.NDArray[np.float64],
+        refs: list[str],
+        used: npt.NDArray[np.bool_],
+        rows: ToggleRowSets,
+        ids: npt.NDArray[np.int64] | None,
+    ) -> tuple[npt.NDArray[np.float64], float]:
+        """Return the regression leg's per-row reference and its sigma inflation, from the references' usable records.
+
+        A reference record is usable where it is valid for uplift, has finite power and is not left
+        out; a record of it in the left-out cycle column makes its whole cycle unusable.
+        """
+        index = wide.index
+        ref_ok = np.zeros((len(index), len(refs)), dtype=bool)
+        for j, ref in enumerate(refs):
+            ok = self._filtered_mask(mi, wide=wide, test=ref, refs=[]).to_numpy()
+            ok = ok & ~self._excluded(mi, turbines=[ref], index=index).to_numpy()
+            flagged = self._excluded(mi, turbines=[ref], index=index, cycle=True).to_numpy()
+            if ids is not None and flagged.any():
+                ok = ok & ~np.isin(ids, np.unique(ids[flagged]))
+            ref_ok[:, j] = ok
+
+        def _signal(covariate: str, column: str | None) -> npt.NDArray[np.float64] | None:
+            if covariate not in self.regression_covariates:
+                return None
+            if column is None or column not in mi.records.columns:
+                msg = f"{self.name}: regression covariate {covariate!r} needs the column {column!r} in the records"
+                raise MethodConfigurationError(msg)
+            signal = _wide_column(mi.records, turbine_col=mi.turbine_col, value_col=column)
+            return reference_frame(signal, index=index, refs=refs)
+
+        rated = self._rated_power_kw
+        fitted = regression_reference_total(
+            test_pw=test_pw,
+            baseline=used & rows.campaign_baseline,
+            upgraded=used & rows.upgraded,
+            ids=ids,
+            ref_power=reference_frame(wide, index=index, refs=refs),
+            ref_ok=ref_ok,
+            regime_edges_kw=[] if rated is None else [edge * rated for edge in self.regression_regimes],
+            ridge=self.regression_ridge,
+            ref_wind_speed=_signal("wind_speed", self._schema.wind_speed),
+            ref_direction=_signal("direction", self._schema.nacelle_position),
+        )
+        return fitted.total, fitted.sigma_inflation
 
     def _selection(
         self,
@@ -1323,7 +1470,7 @@ class ToggleEnergyRatioMethod:
 
         if self.save_plots:
             # Scatter and ratio plots of one leg's own rows against its own reference.
-            shown = components.get(_REFERENCE_LEG, components[_BLOCK_LEG])
+            shown = components[_REFERENCE_LEG if _REFERENCE_LEG in components else _BLOCK_LEG]
             _save_plots(
                 run_dir / "plots",
                 wide=wide,
