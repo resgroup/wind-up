@@ -563,6 +563,7 @@ class ToggleEnergyRatioMethod:
             warnings=warnings,
             placebo=list(analysis.placebo_timing),
             warn_no_aep=warn_no_aep,
+            supports_inverse_variance=True,
         )
         output.plans = planned.plans
         return output
