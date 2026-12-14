@@ -991,7 +991,7 @@ def run_wind_up_analysis(
 
             results_per_test_ref_df = _results_per_test_ref_to_df(results_per_test_ref)
 
-            results_per_test_ref_df.to_csv(cfg.out_dir / "results_interim.csv")
+            results_per_test_ref_df.to_csv(cfg.out_dir / "results_interim.csv", index_label="pair_index")
 
             try:
                 msg = (
@@ -1007,6 +1007,7 @@ def run_wind_up_analysis(
     results_per_test_ref_df.to_csv(
         cfg.out_dir / f"{cfg.assessment_name}_results_per_test_ref_"
         f"{pd.Timestamp.now('UTC').strftime('%Y%m%d_%H%M%S')}.csv",
+        index_label="pair_index",
     )
     cfg.save_json()
     return results_per_test_ref_df

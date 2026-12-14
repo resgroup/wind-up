@@ -221,3 +221,11 @@ def test_smarteole_analysis(tmp_path: Path) -> None:
     actual_df = _prep_results(results_per_test_ref_df)
 
     pd.testing.assert_frame_equal(actual_df, expected_print_df)
+
+    cfg = assessment_inputs.cfg
+    result_files = [cfg.out_dir / "results_interim.csv"]
+    result_files.extend(cfg.out_dir.glob(f"{cfg.assessment_name}_results_per_test_ref_*.csv"))
+    saved_results = [pd.read_csv(path, index_col=0) for path in result_files]
+    assert [frame.index.name for frame in saved_results] == ["pair_index", "pair_index"]
+    for frame in saved_results:
+        pd.testing.assert_frame_equal(_prep_results(frame).rename_axis(None), expected_print_df)

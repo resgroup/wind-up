@@ -3,8 +3,7 @@
 From 1.0 the `res-wind-up` distribution holds two packages:
 
 - `wind_up` is the v1 interface: facts, analyses and methods ([the facts API](facts-api.md)).
-- `wind_up_v0` is the 0.x code. Everything that 0.x called `wind_up` is here, with one change of
-  behaviour: [the northing optimiser](#the-northing-optimiser-gives-different-corrections).
+- `wind_up_v0` is the 0.x code. Everything that 0.x called `wind_up` is here.
 
 ## What breaks, and the fix
 
@@ -24,8 +23,12 @@ from wind_up_v0.main_analysis import run_wind_up_analysis
 from wind_up_v0.models import PlotConfig, WindUpConfig
 ```
 
-Nothing else about a 0.x analysis changes: the configuration and the YAML files are the same, and
-so are the results unless the analysis sets `optimize_northing_corrections`.
+The configuration and the YAML files are the same. Numerical results are unchanged unless the
+analysis sets `optimize_northing_corrections`.
+
+**The per-test/per-reference results CSVs name their first column.** Both `results_interim.csv` and
+the timestamped results file label the pair processing order `pair_index`. Read 0.x and 1.0 files
+with `pd.read_csv(path, index_col=0)` to use the first column as an index in both versions.
 
 **An old path fails on import, with the new path in the message.** Importing a 0.x module path
 such as `wind_up.models` or `wind_up.plots.detrend_plots` raises an `ImportError`:
