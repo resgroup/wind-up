@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -279,6 +279,21 @@ def _make_extended_time_index(
     return extended_index.sort_values().drop_duplicates()
 
 
+class NoComparisonRecordsError(ValueError):
+    """A test-reference pair has no valid records before, or none after, to compare."""
+
+
+def _require_comparison_records(
+    *, pre_df: pd.DataFrame, post_df: pd.DataFrame, required_cols: list[str], test_name: str, ref_name: str
+) -> None:
+    """Raise :class:`NoComparisonRecordsError` unless both ``pre_df`` and ``post_df`` have a valid record."""
+    n_pre = len(pre_df.dropna(subset=required_cols))
+    n_post = len(post_df.dropna(subset=required_cols))
+    if n_pre == 0 or n_post == 0:
+        msg = f"{test_name} cannot be compared using {ref_name}: {n_pre} valid records before and {n_post} after"
+        raise NoComparisonRecordsError(msg)
+
+
 def _toggle_pairing_filter(
     *,
     pre_df: pd.DataFrame,
@@ -335,6 +350,41 @@ def _toggle_pairing_filter(
         f"rows from post_df using {pairing_filter_method} pairing filter",
     )
     return filt_pre_df, filt_post_df
+
+
+def _comparison_records(
+    *,
+    pre_df: pd.DataFrame,
+    post_df: pd.DataFrame,
+    cfg: WindUpConfig,
+    required_cols: list[str],
+    test_name: str,
+    ref_name: str,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return the before and after records to compare, a toggle's passed through its pairing filter.
+
+    Raises :class:`NoComparisonRecordsError` when either has no valid record, before or after the filter.
+    """
+    _require_comparison_records(
+        pre_df=pre_df, post_df=post_df, required_cols=required_cols, test_name=test_name, ref_name=ref_name
+    )
+    if cfg.toggle is None:
+        return pre_df, post_df
+    detrend_ws_col, test_pw_col, ref_wd_col = required_cols
+    pre_df, post_df = _toggle_pairing_filter(
+        pre_df=pre_df,
+        post_df=post_df,
+        pairing_filter_method=cfg.toggle.pairing_filter_method,
+        pairing_filter_timedelta_seconds=cfg.toggle.pairing_filter_timedelta_seconds,
+        detrend_ws_col=detrend_ws_col,
+        test_pw_col=test_pw_col,
+        ref_wd_col=ref_wd_col,
+        timebase_s=cfg.timebase_s,
+    )
+    _require_comparison_records(
+        pre_df=pre_df, post_df=post_df, required_cols=required_cols, test_name=test_name, ref_name=ref_name
+    )
+    return pre_df, post_df
 
 
 def _yaw_error_results(pre_df: pd.DataFrame, post_df: pd.DataFrame, required_pp_cols: list[str]) -> dict:
@@ -512,8 +562,8 @@ def _calc_test_ref_results(
         comparison_exclusions=comparison_exclusions,
     )
     if len(ref_df) == 0:
-        result_manager.warning(f"ref_df is empty for {ref_name}")
-        return ref_info
+        msg = f"{test_name} cannot be compared using {ref_name}: the reference has no records"
+        raise NoComparisonRecordsError(msg)
     ref_max_northing_error_v_reanalysis = check_wtg_northing(
         ref_df,
         wtg_name=ref_name,
@@ -717,17 +767,14 @@ def _calc_test_ref_results(
         plot_cfg=plot_cfg,
     )
 
-    if cfg.toggle is not None:
-        pre_df, post_df = _toggle_pairing_filter(
-            pre_df=pre_df,
-            post_df=post_df,
-            pairing_filter_method=cfg.toggle.pairing_filter_method,
-            pairing_filter_timedelta_seconds=cfg.toggle.pairing_filter_timedelta_seconds,
-            detrend_ws_col=detrend_ws_col,
-            test_pw_col=test_pw_col,
-            ref_wd_col=ref_wd_col,
-            timebase_s=cfg.timebase_s,
-        )
+    pre_df, post_df = _comparison_records(
+        pre_df=pre_df,
+        post_df=post_df,
+        cfg=cfg,
+        required_cols=[detrend_ws_col, test_pw_col, ref_wd_col],
+        test_name=test_name,
+        ref_name=ref_name,
+    )
 
     if plot_cfg is not None:
         plot_yaw_direction_pre_post(
@@ -796,7 +843,37 @@ def _calc_test_ref_results(
     return other_results | pp_results
 
 
+def _test_ref_results_or_skip(*, test_wtg: Turbine, ref_name: str, **kwargs: Any) -> dict | None:  # noqa: ANN401
+    """Return the results of one test-reference pair, None when the pair has no records to compare.
+
+    A pair that cannot be compared is left out with a logged warning. The warnings stored while it was
+    tried are cleared, so that they are not counted against the next pair.
+    """
+    try:
+        return _calc_test_ref_results(test_wtg=test_wtg, ref_name=ref_name, **kwargs)
+    except NoComparisonRecordsError as error:
+        result_manager.warning(f"{error}; {ref_name} is left out for {test_wtg.name}")
+        result_manager.stored_warnings = []
+        return None
+
+
+def _log_pair_finished(results_df: pd.DataFrame, *, test_name: str, ref_name: str) -> None:
+    try:
+        msg = (
+            f"warning summary: preprocess_warning_counts={results_df['preprocess_warning_counts'].iloc[0]}, "
+            f"test_warning_counts={results_df['test_warning_counts'].iloc[0]}, "
+            f"test_ref_warning_counts={results_df['test_ref_warning_counts'].iloc[0]}"
+        )
+        logger.info(msg)
+    except KeyError:
+        pass
+    logger.info(f"finished analysing {test_name} {ref_name}\n")
+
+
 def _results_per_test_ref_to_df(results_per_test_ref: list[pd.DataFrame]) -> pd.DataFrame:
+    if not results_per_test_ref:
+        msg = "no test turbine could be compared using any of its references"
+        raise ValueError(msg)
     results_per_test_ref_df = pd.concat(results_per_test_ref)
     first_columns = [
         "wind_up_version",
@@ -965,7 +1042,7 @@ def run_wind_up_analysis(
         for ref_name_counter, ref_name in enumerate(ref_name_list):
             loop_counter = test_wtg_counter * len(ref_name_list) + ref_name_counter
             logger.info(f"analysing {test_name} {ref_name}, loop_counter={loop_counter}")
-            test_ref_results = _calc_test_ref_results(
+            test_ref_results = _test_ref_results_or_skip(
                 test_df=test_df,
                 pre_df=pre_df,
                 post_df=post_df,
@@ -984,6 +1061,8 @@ def run_wind_up_analysis(
                 mast_or_lidar_datasets=inputs.mast_or_lidar_datasets,
                 comparison_exclusions=(inputs.comparison_exclusions or {}).get(test_name),
             )
+            if test_ref_results is None:
+                continue
             test_ref_results = test_ref_results | test_results
             logger.info(test_ref_results)
             results_df = pd.DataFrame(test_ref_results, index=[loop_counter])
@@ -993,17 +1072,9 @@ def run_wind_up_analysis(
 
             results_per_test_ref_df.to_csv(cfg.out_dir / "results_interim.csv", index_label="pair_index")
 
-            try:
-                msg = (
-                    f"warning summary: preprocess_warning_counts={results_df['preprocess_warning_counts'].iloc[0]}, "
-                    f"test_warning_counts={results_df['test_warning_counts'].iloc[0]}, "
-                    f"test_ref_warning_counts={results_df['test_ref_warning_counts'].iloc[0]}"
-                )
-                logger.info(msg)
-            except KeyError:
-                pass
-            logger.info(f"finished analysing {test_name} {ref_name}\n")
+            _log_pair_finished(results_df, test_name=test_name, ref_name=ref_name)
 
+    results_per_test_ref_df = _results_per_test_ref_to_df(results_per_test_ref)
     results_per_test_ref_df.to_csv(
         cfg.out_dir / f"{cfg.assessment_name}_results_per_test_ref_"
         f"{pd.Timestamp.now('UTC').strftime('%Y%m%d_%H%M%S')}.csv",

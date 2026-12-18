@@ -812,11 +812,13 @@ def _v0_placebo(modification: Change, *, analysis: AnalysisSpec, references: Seq
     """Return v0's placebo turbines: with a toggle frame per turbine, every reference the modification does not toggle.
 
     v0 keeps all of a placebo turbine's records as a reference, as it does every reference's with
-    one shared toggle frame.
+    one shared toggle frame. A reference the modification states as off, with no toggle phase, is
+    not toggled: it borrows a subject's frame, and v0 would otherwise drop its records at the
+    subject's on times.
     """
     if not _per_turbine_toggle(modification, analysis=analysis):
         return []
-    return [r for r in references if not modification.affects(r)]
+    return [r for r in references if _toggle_of(modification, r) is None]
 
 
 def _toggle_frame(
