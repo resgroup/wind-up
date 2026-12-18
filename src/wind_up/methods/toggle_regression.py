@@ -81,12 +81,12 @@ def _circular_difference_deg(a: npt.NDArray[np.float64], b: npt.NDArray[np.float
     return (a - b + 180.0) % 360.0 - 180.0
 
 
-def _cycle_sum(values: npt.NDArray[Any], codes: npt.NDArray[np.int64], n_cycles: int) -> npt.NDArray[np.float64]:
-    return np.bincount(codes, weights=values, minlength=n_cycles)
+def _cycle_sum(values: npt.NDArray[Any], codes: npt.NDArray[np.intp], n_cycles: int) -> npt.NDArray[np.float64]:
+    return np.asarray(np.bincount(codes, weights=values, minlength=n_cycles), dtype=np.float64)
 
 
 def _cycle_mean(
-    values: npt.NDArray[np.float64], ok: npt.NDArray[np.bool_], codes: npt.NDArray[np.int64], n_cycles: int
+    values: npt.NDArray[np.float64], ok: npt.NDArray[np.bool_], codes: npt.NDArray[np.intp], n_cycles: int
 ) -> npt.NDArray[np.float64]:
     """Mean of *values* over the *ok* rows of each cycle; zero for a cycle without one."""
     counts = _cycle_sum(ok, codes, n_cycles)
@@ -128,7 +128,7 @@ def effective_weights(design: npt.NDArray[np.float64], weights: npt.NDArray[np.f
 
 def centred_features(
     *,
-    codes: npt.NDArray[np.int64],
+    codes: npt.NDArray[np.intp],
     n_cycles: int,
     cycle_power: npt.NDArray[np.float64],
     ref_power: npt.NDArray[np.float64],
@@ -213,8 +213,8 @@ def regression_reference_total(
         ref_wind_speed=None if ref_wind_speed is None else ref_wind_speed[rows],
         ref_direction=None if ref_direction is None else ref_direction[rows],
     )
-    n_on = np.bincount(codes, weights=on, minlength=n_cycles)
-    n_off = np.bincount(codes, weights=~on, minlength=n_cycles)
+    n_on = _cycle_sum(on, codes, n_cycles)
+    n_off = _cycle_sum(~on, codes, n_cycles)
 
     def _contrast(values: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         on_mean = np.bincount(codes, weights=np.where(on, values, 0.0), minlength=n_cycles) / n_on

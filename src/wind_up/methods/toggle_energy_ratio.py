@@ -418,6 +418,22 @@ class ToggleEnergyRatioMethod:
         if list(self.regression_regimes) != sorted(set(self.regression_regimes)):
             msg = f"{self.name}: regression_regimes must be increasing, got {self.regression_regimes}"
             raise ValueError(msg)
+        if not all(np.isfinite(edge) and 0.0 <= edge <= 1.0 for edge in self.regression_regimes):
+            msg = (
+                f"{self.name}: regression_regimes are fractions of rated power, each finite and from 0 to 1, "
+                f"got {self.regression_regimes}"
+            )
+            raise ValueError(msg)
+
+    def _regression_references(self, mi: SubjectRecords, wide_all: pd.DataFrame) -> list[str]:
+        """Return the references the regression leg reads: the first ``regression_max_references`` with records.
+
+        The order is the one the analysis gave them in (``candidate_references``), not the columns' of
+        ``wide_all``, which a pivot has sorted.
+        """
+        present = {str(c) for c in wide_all.columns}
+        given = [r for r in dict.fromkeys(mi.candidate_references) if r in present]
+        return given[: self.regression_max_references]
 
     def estimate(self, facts: WindFarmFacts, analyses: Sequence[AnalysisSpec]) -> list[AnalysisOutput]:
         """Answer each analysis of a toggled modification in ``facts``, one output per analysis, in order.
@@ -655,7 +671,7 @@ class ToggleEnergyRatioMethod:
                 block=block,
                 datum=datum,
                 rows=rows,
-                refs=mi.references_among(wide_all.columns)[: self.regression_max_references],
+                refs=self._regression_references(mi, wide_all),
             )
         elif n_refs_available:
             components[_REFERENCE_LEG], subsets = self._choose_references(

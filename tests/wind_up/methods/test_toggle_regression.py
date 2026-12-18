@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -191,6 +192,62 @@ def test_regression_leg_reads_no_more_than_its_cap_of_references() -> None:
     assert capped.p50_overall != every.p50_overall
 
 
+def test_the_cap_keeps_the_first_references_given_not_the_first_by_name() -> None:
+    scada, toggle_df = _campaign(6, days=28)
+    records = SubjectRecords.from_frame(
+        counter_states(scada, columns=_COLUMNS), subject="T0", timing=toggle_df, turbine_col="device_id"
+    )
+    given = ["R6", "R5", "R4", "R3", "R2", "R1"]
+    method = ToggleEnergyRatioMethod(
+        bin_power="cycle", n_resamples=200, reference_leg="regression", regression_max_references=3
+    )
+    capped = method.measure(
+        dataclasses.replace(records, candidate_references=given),
+        columns=_COLUMNS,
+        toggle_cycle=_CYCLE,
+        toggle_datum=_DATUM,
+        rated_power_kw=_RATED_KW,
+    )
+    last_three = _measure(
+        scada[scada["device_id"].isin(["T0", "R4", "R5", "R6"])], toggle_df, reference_leg="regression"
+    )
+    first_three = _measure(
+        scada[scada["device_id"].isin(["T0", "R1", "R2", "R3"])], toggle_df, reference_leg="regression"
+    )
+    assert capped.p50_overall == pytest.approx(last_three.p50_overall, rel=1e-9)  # the same fit, columns reordered
+    assert capped.p50_overall != pytest.approx(first_three.p50_overall, rel=1e-6)
+
+
+def test_a_reference_missing_from_one_state_adds_nothing_to_the_regression_leg() -> None:
+    """Its signal is centred on the rows it has, so its on-minus-off contrast is zero: gaps are not read as wind."""
+    rng = np.random.default_rng(0)
+    n_cycles, per = 300, 12
+    n = n_cycles * per
+    ids = np.repeat(np.arange(n_cycles), per)
+    on = np.tile(np.r_[np.zeros(6, dtype=bool), np.ones(6, dtype=bool)], n_cycles)
+    wind = 1000 + 300 * np.sin(np.arange(n) / 40) + rng.normal(0, 60, n)
+    test = wind * np.where(on, 1.02, 1.0) + rng.normal(0, 30, n)
+    refs = np.column_stack([wind * 0.9 + rng.normal(0, 40, n), wind * 1.1 + rng.normal(0, 40, n)])
+
+    def reference(ref_power: np.ndarray, ref_ok: np.ndarray) -> np.ndarray:
+        return regression_reference_total(
+            test_pw=test,
+            baseline=~on,
+            upgraded=on,
+            ids=ids,
+            ref_power=ref_power,
+            ref_ok=ref_ok,
+            regime_edges_kw=[],
+            ridge=0.02,
+        )[0]
+
+    whole = np.ones((n, 2), dtype=bool)
+    one_sided = whole.copy()
+    one_sided[on, 1] = False
+    np.testing.assert_allclose(reference(refs, one_sided), reference(refs[:, :1], whole[:, :1]), rtol=1e-9)
+    assert not np.allclose(reference(refs, whole), reference(refs[:, :1], whole[:, :1]))
+
+
 def test_a_reference_outage_costs_the_regression_leg_no_rows() -> None:
     scada, toggle_df = _campaign(2)
     holed = scada.copy()
@@ -211,6 +268,9 @@ def test_a_reference_outage_costs_the_regression_leg_no_rows() -> None:
         {"regression_covariates": ("pitch",)},
         {"regression_ridge": -0.1},
         {"regression_regimes": (0.6, 0.25)},
+        {"regression_regimes": (-0.2, 0.5)},
+        {"regression_regimes": (0.5, 1.5)},
+        {"regression_regimes": (0.5, float("nan"))},
         {"regression_max_references": 0},
     ],
 )
