@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -562,8 +562,8 @@ def _calc_test_ref_results(
         comparison_exclusions=comparison_exclusions,
     )
     if len(ref_df) == 0:
-        result_manager.warning(f"ref_df is empty for {ref_name}")
-        return ref_info
+        msg = f"{test_name} cannot be compared using {ref_name}: the reference has no records"
+        raise NoComparisonRecordsError(msg)
     ref_max_northing_error_v_reanalysis = check_wtg_northing(
         ref_df,
         wtg_name=ref_name,
@@ -843,6 +843,20 @@ def _calc_test_ref_results(
     return other_results | pp_results
 
 
+def _test_ref_results_or_skip(*, test_wtg: Turbine, ref_name: str, **kwargs: Any) -> dict | None:  # noqa: ANN401
+    """Return the results of one test-reference pair, None when the pair has no records to compare.
+
+    A pair that cannot be compared is left out with a logged warning. The warnings stored while it was
+    tried are cleared, so that they are not counted against the next pair.
+    """
+    try:
+        return _calc_test_ref_results(test_wtg=test_wtg, ref_name=ref_name, **kwargs)
+    except NoComparisonRecordsError as error:
+        result_manager.warning(f"{error}; {ref_name} is left out for {test_wtg.name}")
+        result_manager.stored_warnings = []
+        return None
+
+
 def _log_pair_finished(results_df: pd.DataFrame, *, test_name: str, ref_name: str) -> None:
     try:
         msg = (
@@ -1028,28 +1042,26 @@ def run_wind_up_analysis(
         for ref_name_counter, ref_name in enumerate(ref_name_list):
             loop_counter = test_wtg_counter * len(ref_name_list) + ref_name_counter
             logger.info(f"analysing {test_name} {ref_name}, loop_counter={loop_counter}")
-            try:
-                test_ref_results = _calc_test_ref_results(
-                    test_df=test_df,
-                    pre_df=pre_df,
-                    post_df=post_df,
-                    long_term_df=lt_df_filt,
-                    wf_df=wf_df,
-                    wf_waking_state=wf_waking_state,
-                    toggle_df=inputs.pre_post_splitter.toggle_df,
-                    test_wtg=test_wtg,
-                    ref_name=ref_name,
-                    test_pw_col=test_pw_col,
-                    test_ws_col=test_ws_col,
-                    pc_per_ttype=pc_per_ttype,
-                    cfg=cfg,
-                    plot_cfg=plot_cfg,
-                    random_seed=random_seed,
-                    mast_or_lidar_datasets=inputs.mast_or_lidar_datasets,
-                    comparison_exclusions=(inputs.comparison_exclusions or {}).get(test_name),
-                )
-            except NoComparisonRecordsError as error:
-                result_manager.warning(f"{error}; this reference is left out for {test_name}")
+            test_ref_results = _test_ref_results_or_skip(
+                test_df=test_df,
+                pre_df=pre_df,
+                post_df=post_df,
+                long_term_df=lt_df_filt,
+                wf_df=wf_df,
+                wf_waking_state=wf_waking_state,
+                toggle_df=inputs.pre_post_splitter.toggle_df,
+                test_wtg=test_wtg,
+                ref_name=ref_name,
+                test_pw_col=test_pw_col,
+                test_ws_col=test_ws_col,
+                pc_per_ttype=pc_per_ttype,
+                cfg=cfg,
+                plot_cfg=plot_cfg,
+                random_seed=random_seed,
+                mast_or_lidar_datasets=inputs.mast_or_lidar_datasets,
+                comparison_exclusions=(inputs.comparison_exclusions or {}).get(test_name),
+            )
+            if test_ref_results is None:
                 continue
             test_ref_results = test_ref_results | test_results
             logger.info(test_ref_results)

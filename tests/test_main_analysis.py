@@ -14,11 +14,13 @@ from wind_up_v0 import main_analysis
 from wind_up_v0.constants import TIMESTAMP_COL
 from wind_up_v0.main_analysis import (
     NoComparisonRecordsError,
+    _calc_test_ref_results,
     _comparison_records,
     _drop_comparison_exclusions,
     _keep_only_ref_toggle_off,
     _results_per_test_ref_to_df,
     _show_input_data_timeline,
+    _test_ref_results_or_skip,
     _toggle_pairing_filter,
 )
 from wind_up_v0.models import PlotConfig, WindUpConfig
@@ -266,3 +268,51 @@ class TestComparisonRecords:
 def test_no_compared_pair_is_a_clear_error() -> None:
     with pytest.raises(ValueError, match="no test turbine could be compared"):
         _results_per_test_ref_to_df([])
+
+
+def test_a_reference_with_no_records_cannot_be_compared(
+    test_marge_config: WindUpConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(main_analysis, "_get_ref_df", lambda **_: pd.DataFrame())
+    cfg = test_marge_config
+    test_wtg = cfg.test_wtgs[0]
+    with pytest.raises(NoComparisonRecordsError, match="the reference has no records"):
+        _calc_test_ref_results(
+            test_df=pd.DataFrame(),
+            pre_df=pd.DataFrame(),
+            post_df=pd.DataFrame(),
+            long_term_df=None,
+            wf_df=pd.DataFrame(),
+            wf_waking_state=pd.DataFrame(),
+            test_wtg=test_wtg,
+            ref_name=cfg.ref_wtgs[0].name,
+            test_pw_col="test_pw_clipped",
+            test_ws_col="test_ws_est_blend",
+            pc_per_ttype={test_wtg.turbine_type.turbine_type: pd.DataFrame()},
+            cfg=cfg,
+            plot_cfg=PlotConfig(show_plots=False, save_plots=False, plots_dir=tmp_path),
+            random_seed=0,
+        )
+
+
+class TestSkippedPair:
+    def test_a_pair_that_cannot_be_compared_is_skipped_and_its_warnings_cleared(
+        self, test_marge_config: WindUpConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def no_records(**_: object) -> dict:
+            main_analysis.result_manager.warning("a warning raised while trying the pair")
+            msg = "T1 cannot be compared using T2: 0 valid records before and 5 after"
+            raise NoComparisonRecordsError(msg)
+
+        monkeypatch.setattr(main_analysis, "_calc_test_ref_results", no_records)
+        main_analysis.result_manager.stored_warnings = []
+        result = _test_ref_results_or_skip(test_wtg=test_marge_config.test_wtgs[0], ref_name="T2")
+        assert result is None
+        assert main_analysis.result_manager.stored_warnings == []
+
+    def test_a_compared_pair_returns_its_results(
+        self, test_marge_config: WindUpConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(main_analysis, "_calc_test_ref_results", lambda **kwargs: {"ref": kwargs["ref_name"]})
+        result = _test_ref_results_or_skip(test_wtg=test_marge_config.test_wtgs[0], ref_name="T2")
+        assert result == {"ref": "T2"}
