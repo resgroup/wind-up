@@ -381,6 +381,24 @@ class TestToggleConfiguration:
         pd.testing.assert_frame_equal(frame.loc["T2"], late, check_names=False)
         pd.testing.assert_frame_equal(frame.loc["T3"], ff.toggle_frame(), check_names=False)
 
+    def test_a_reference_the_toggle_states_as_off_is_a_placebo_toggle(self, tmp_path: Path) -> None:
+        late = ff.toggle_frame(first=12)
+        upgrade = Change(
+            kind="modification",
+            name="control",
+            turbines=("T1", "T2", "T3"),
+            timing={"T1": ff.toggle_frame(), "T2": late, "T3": [(ff.at(1), "neither"), (ff.at(2), "off")]},
+        )
+        facts = ff.facts(changes=[upgrade])
+        analysis = _analysis(changes="control", subjects=["T2"], references=["T3", "T4"])
+        cfg = _config(_method(tmp_path, options=TOGGLE_OPTIONS), facts, analysis, use_lt_distribution=False)
+        assert cfg.toggle is not None
+        assert cfg.toggle.placebo_toggle_wtgs == ["T3", "T4"]
+        index = pd.date_range(ff.START, periods=36, freq=ff.TIMEBASE)
+        frame = binned_power_curve._toggle_frame(upgrade, index=index, turbines=ff.NAMES, borrowed_from="T2")  # noqa: SLF001
+        assert frame is not None
+        pd.testing.assert_frame_equal(frame.loc["T3"], late, check_names=False)
+
 
 class TestExcludedRecords:
     @staticmethod
