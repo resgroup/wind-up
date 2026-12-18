@@ -365,8 +365,9 @@ def _comparison_records(
 
     Raises :class:`NoComparisonRecordsError` when either has no valid record, before or after the filter.
     """
-    names = {"required_cols": required_cols, "test_name": test_name, "ref_name": ref_name}
-    _require_comparison_records(pre_df=pre_df, post_df=post_df, **names)
+    _require_comparison_records(
+        pre_df=pre_df, post_df=post_df, required_cols=required_cols, test_name=test_name, ref_name=ref_name
+    )
     if cfg.toggle is None:
         return pre_df, post_df
     detrend_ws_col, test_pw_col, ref_wd_col = required_cols
@@ -380,7 +381,9 @@ def _comparison_records(
         ref_wd_col=ref_wd_col,
         timebase_s=cfg.timebase_s,
     )
-    _require_comparison_records(pre_df=pre_df, post_df=post_df, **names)
+    _require_comparison_records(
+        pre_df=pre_df, post_df=post_df, required_cols=required_cols, test_name=test_name, ref_name=ref_name
+    )
     return pre_df, post_df
 
 
