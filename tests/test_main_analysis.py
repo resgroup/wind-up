@@ -13,9 +13,14 @@ from pandas.testing import assert_frame_equal
 from wind_up_v0 import main_analysis
 from wind_up_v0.constants import TIMESTAMP_COL
 from wind_up_v0.main_analysis import (
+    NoComparisonRecordsError,
+    _calc_test_ref_results,
+    _comparison_records,
     _drop_comparison_exclusions,
     _keep_only_ref_toggle_off,
+    _results_per_test_ref_to_df,
     _show_input_data_timeline,
+    _test_ref_results_or_skip,
     _toggle_pairing_filter,
 )
 from wind_up_v0.models import PlotConfig, WindUpConfig
@@ -220,3 +225,94 @@ def test_drop_comparison_exclusions_drops_the_reference_rows_at_the_excluded_tim
     ref_df = pd.DataFrame({"ref_pw": [1.0, 2.0, 3.0, 4.0]}, index=index)
     kept = _drop_comparison_exclusions(ref_df, excluded=index[[1, 3]])
     assert_frame_equal(kept, ref_df.iloc[[0, 2]])
+
+
+class TestComparisonRecords:
+    COLS = ("ws", "pw", "wd")
+
+    def _frame(self, start: str, periods: int) -> pd.DataFrame:
+        index = pd.date_range(start, periods=periods, freq="10min", tz="UTC")
+        return pd.DataFrame(dict.fromkeys(self.COLS, 1.0), index=index)
+
+    def _records(
+        self, pre_df: pd.DataFrame, post_df: pd.DataFrame, cfg: WindUpConfig
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        return _comparison_records(
+            pre_df=pre_df, post_df=post_df, cfg=cfg, required_cols=list(self.COLS), test_name="T1", ref_name="T2"
+        )
+
+    def test_a_side_with_no_valid_record_cannot_be_compared(self, test_marge_config: WindUpConfig) -> None:
+        pre_df = self._frame("2024-01-01", 6)
+        post_df = self._frame("2024-01-01 01:00", 6).assign(pw=np.nan)
+        with pytest.raises(NoComparisonRecordsError, match="T1 cannot be compared using T2: 6 valid records before"):
+            self._records(pre_df, post_df, test_marge_config)
+
+    def test_a_toggle_with_no_paired_records_cannot_be_compared(self, test_marge_config: WindUpConfig) -> None:
+        cfg = test_marge_config
+        assert cfg.toggle is not None
+        cfg.toggle.pairing_filter_method = "any_within_timedelta"
+        cfg.toggle.pairing_filter_timedelta_seconds = 3600
+        pre_df, post_df = self._frame("2024-01-01", 6), self._frame("2024-02-01", 6)
+        with pytest.raises(NoComparisonRecordsError, match="0 valid records before and 0 after"):
+            self._records(pre_df, post_df, cfg)
+
+    def test_paired_toggle_records_are_returned(self, test_marge_config: WindUpConfig) -> None:
+        cfg = test_marge_config
+        assert cfg.toggle is not None
+        cfg.toggle.pairing_filter_method = "any_within_timedelta"
+        cfg.toggle.pairing_filter_timedelta_seconds = 3600
+        pre_df, post_df = self._records(self._frame("2024-01-01", 6), self._frame("2024-01-01 01:00", 6), cfg)
+        assert len(pre_df) == len(post_df) == 6
+
+
+def test_no_compared_pair_is_a_clear_error() -> None:
+    with pytest.raises(ValueError, match="no test turbine could be compared"):
+        _results_per_test_ref_to_df([])
+
+
+def test_a_reference_with_no_records_cannot_be_compared(
+    test_marge_config: WindUpConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(main_analysis, "_get_ref_df", lambda **_: pd.DataFrame())
+    cfg = test_marge_config
+    test_wtg = cfg.test_wtgs[0]
+    with pytest.raises(NoComparisonRecordsError, match="the reference has no records"):
+        _calc_test_ref_results(
+            test_df=pd.DataFrame(),
+            pre_df=pd.DataFrame(),
+            post_df=pd.DataFrame(),
+            long_term_df=None,
+            wf_df=pd.DataFrame(),
+            wf_waking_state=pd.DataFrame(),
+            test_wtg=test_wtg,
+            ref_name=cfg.ref_wtgs[0].name,
+            test_pw_col="test_pw_clipped",
+            test_ws_col="test_ws_est_blend",
+            pc_per_ttype={test_wtg.turbine_type.turbine_type: pd.DataFrame()},
+            cfg=cfg,
+            plot_cfg=PlotConfig(show_plots=False, save_plots=False, plots_dir=tmp_path),
+            random_seed=0,
+        )
+
+
+class TestSkippedPair:
+    def test_a_pair_that_cannot_be_compared_is_skipped_and_its_warnings_cleared(
+        self, test_marge_config: WindUpConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def no_records(**_: object) -> dict:
+            main_analysis.result_manager.warning("a warning raised while trying the pair")
+            msg = "T1 cannot be compared using T2: 0 valid records before and 5 after"
+            raise NoComparisonRecordsError(msg)
+
+        monkeypatch.setattr(main_analysis, "_calc_test_ref_results", no_records)
+        main_analysis.result_manager.stored_warnings = []
+        result = _test_ref_results_or_skip(test_wtg=test_marge_config.test_wtgs[0], ref_name="T2")
+        assert result is None
+        assert main_analysis.result_manager.stored_warnings == []
+
+    def test_a_compared_pair_returns_its_results(
+        self, test_marge_config: WindUpConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(main_analysis, "_calc_test_ref_results", lambda **kwargs: {"ref": kwargs["ref_name"]})
+        result = _test_ref_results_or_skip(test_wtg=test_marge_config.test_wtgs[0], ref_name="T2")
+        assert result == {"ref": "T2"}
