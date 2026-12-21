@@ -18,6 +18,7 @@ from wind_up_v0.main_analysis import (
     _comparison_records,
     _drop_comparison_exclusions,
     _keep_only_ref_toggle_off,
+    _require_uplift_and_uncertainty,
     _results_per_test_ref_to_df,
     _show_input_data_timeline,
     _test_ref_results_or_skip,
@@ -263,6 +264,21 @@ class TestComparisonRecords:
         cfg.toggle.pairing_filter_timedelta_seconds = 3600
         pre_df, post_df = self._records(self._frame("2024-01-01", 6), self._frame("2024-01-01 01:00", 6), cfg)
         assert len(pre_df) == len(post_df) == 6
+
+
+class TestRequireUpliftAndUncertainty:
+    @staticmethod
+    def _results(*, uplift: float, sigma: float) -> dict:
+        return {"uplift_frc": uplift, "unc_one_sigma_frc": sigma, "pp_valid_hours_pre": 0.0, "pp_valid_hours_post": 1.5}
+
+    @pytest.mark.parametrize(("uplift", "sigma"), [(np.nan, np.nan), (0.01, np.nan), (np.nan, 0.01), (0.01, 0.0)])
+    def test_a_pair_with_no_valid_uplift_or_uncertainty_cannot_be_compared(self, uplift: float, sigma: float) -> None:
+        match = "T1 cannot be compared using T2: no valid uplift and uncertainty, with 0.0 valid hours before and 1.5"
+        with pytest.raises(NoComparisonRecordsError, match=match):
+            _require_uplift_and_uncertainty(self._results(uplift=uplift, sigma=sigma), test_name="T1", ref_name="T2")
+
+    def test_a_pair_with_both_passes(self) -> None:
+        _require_uplift_and_uncertainty(self._results(uplift=-0.01, sigma=0.02), test_name="T1", ref_name="T2")
 
 
 def test_no_compared_pair_is_a_clear_error() -> None:

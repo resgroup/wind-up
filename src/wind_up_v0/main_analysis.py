@@ -280,7 +280,23 @@ def _make_extended_time_index(
 
 
 class NoComparisonRecordsError(ValueError):
-    """A test-reference pair has no valid records before, or none after, to compare."""
+    """A test-reference pair has no valid records before, or none after, to compare, or too few for a result."""
+
+
+def _require_uplift_and_uncertainty(pp_results: dict, *, test_name: str, ref_name: str) -> None:
+    """Raise :class:`NoComparisonRecordsError` unless the pair's uplift and uncertainty are both valid.
+
+    A pair with a few records but no wind speed bin valid before and after has neither. Its
+    uncertainty cannot weight it against the test turbine's other references.
+    """
+    uplift, sigma = pp_results["uplift_frc"], pp_results["unc_one_sigma_frc"]
+    if pd.isna(uplift) or pd.isna(sigma) or sigma <= 0:
+        msg = (
+            f"{test_name} cannot be compared using {ref_name}: no valid uplift and uncertainty, with "
+            f"{pp_results['pp_valid_hours_pre']:.1f} valid hours before and "
+            f"{pp_results['pp_valid_hours_post']:.1f} after"
+        )
+        raise NoComparisonRecordsError(msg)
 
 
 def _require_comparison_records(
@@ -803,6 +819,7 @@ def _calc_test_ref_results(
         random_seed=random_seed,
         site_mean_pc_per_ttype=pc_per_ttype if cfg.gapfill_uplift_curve_using_site_mean_power_curve else None,
     )
+    _require_uplift_and_uncertainty(pp_results, test_name=test_name, ref_name=ref_name)
 
     if cfg.write_pp_df_parquets:
         (cfg.out_dir / "pp_df").mkdir(exist_ok=True)
