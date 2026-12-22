@@ -18,6 +18,8 @@ from wind_up_v0.main_analysis import (
     _comparison_records,
     _drop_comparison_exclusions,
     _keep_only_ref_toggle_off,
+    _pp_results_of_comparable_pair,
+    _require_uplift_and_uncertainty,
     _results_per_test_ref_to_df,
     _show_input_data_timeline,
     _test_ref_results_or_skip,
@@ -263,6 +265,66 @@ class TestComparisonRecords:
         cfg.toggle.pairing_filter_timedelta_seconds = 3600
         pre_df, post_df = self._records(self._frame("2024-01-01", 6), self._frame("2024-01-01 01:00", 6), cfg)
         assert len(pre_df) == len(post_df) == 6
+
+
+class TestRequireUpliftAndUncertainty:
+    @staticmethod
+    def _results(*, uplift: float, sigma: float) -> dict:
+        return {"uplift_frc": uplift, "unc_one_sigma_frc": sigma, "pp_valid_hours_pre": 0.0, "pp_valid_hours_post": 1.5}
+
+    @pytest.mark.parametrize(
+        ("uplift", "sigma"),
+        [
+            (np.nan, np.nan),
+            (0.01, np.nan),
+            (np.nan, 0.01),
+            (0.01, 0.0),
+            (np.inf, 0.01),
+            (0.01, np.inf),
+            (-np.inf, 0.01),
+        ],
+    )
+    def test_a_pair_with_no_valid_uplift_or_uncertainty_cannot_be_compared(self, uplift: float, sigma: float) -> None:
+        match = (
+            r"T1 cannot be compared using T2: its uplift \(.*\) or its uncertainty \(.*\) is not valid, with 0.0 valid"
+        )
+        with pytest.raises(NoComparisonRecordsError, match=match):
+            _require_uplift_and_uncertainty(self._results(uplift=uplift, sigma=sigma), test_name="T1", ref_name="T2")
+
+    def test_a_pair_with_both_passes(self) -> None:
+        _require_uplift_and_uncertainty(self._results(uplift=-0.01, sigma=0.02), test_name="T1", ref_name="T2")
+
+    def test_power_performance_results_that_are_not_valid_leave_the_pair_out_with_a_warning(
+        self, test_marge_config: WindUpConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """From the power performance analysis's results to the pair being skipped, through the real call chain."""
+        results = self._results(uplift=np.nan, sigma=np.nan)
+        monkeypatch.setattr(
+            main_analysis,
+            "pre_post_pp_analysis_with_reversal_and_bootstrapping",
+            lambda **_: (results, pd.DataFrame()),
+        )
+        monkeypatch.setattr(main_analysis, "_calc_test_ref_results", _pp_results_of_comparable_pair)
+        main_analysis.result_manager.stored_warnings = []
+        warned: list[str] = []
+        monkeypatch.setattr(main_analysis.result_manager, "warning", warned.append)
+        test_wtg = test_marge_config.test_wtgs[0]
+        assert _test_ref_results_or_skip(test_wtg=test_wtg, ref_name="T2") is None
+        assert len(warned) == 1
+        assert f"{test_wtg.name} cannot be compared using T2" in warned[0]
+        assert f"T2 is left out for {test_wtg.name}" in warned[0]
+
+    def test_valid_power_performance_results_are_returned(
+        self, test_marge_config: WindUpConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        results = self._results(uplift=0.01, sigma=0.02)
+        monkeypatch.setattr(
+            main_analysis,
+            "pre_post_pp_analysis_with_reversal_and_bootstrapping",
+            lambda **_: (results, pd.DataFrame()),
+        )
+        pp_results, _ = _pp_results_of_comparable_pair(test_wtg=test_marge_config.test_wtgs[0], ref_name="T2")
+        assert pp_results == results
 
 
 def test_no_compared_pair_is_a_clear_error() -> None:

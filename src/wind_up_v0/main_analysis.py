@@ -280,7 +280,32 @@ def _make_extended_time_index(
 
 
 class NoComparisonRecordsError(ValueError):
-    """A test-reference pair has no valid records before, or none after, to compare."""
+    """A test-reference pair has no valid records before, or none after, to compare, or too few for a result."""
+
+
+def _require_uplift_and_uncertainty(pp_results: dict, *, test_name: str, ref_name: str) -> None:
+    """Raise :class:`NoComparisonRecordsError` unless the uplift is finite and the uncertainty finite and positive.
+
+    A pair with a few records but no wind speed bin valid before and after has neither. Its
+    uncertainty cannot weight it against the test turbine's other references.
+    """
+    uplift, sigma = pp_results["uplift_frc"], pp_results["unc_one_sigma_frc"]
+    if not (np.isfinite(uplift) and np.isfinite(sigma) and sigma > 0):
+        msg = (
+            f"{test_name} cannot be compared using {ref_name}: its uplift ({uplift}) or its uncertainty ({sigma}) "
+            f"is not valid, with {pp_results['pp_valid_hours_pre']:.1f} valid hours before and "
+            f"{pp_results['pp_valid_hours_post']:.1f} after"
+        )
+        raise NoComparisonRecordsError(msg)
+
+
+def _pp_results_of_comparable_pair(*, test_wtg: Turbine, ref_name: str, **kwargs: Any) -> tuple[dict, pd.DataFrame]:  # noqa: ANN401
+    """Return the pair's power performance results; :class:`NoComparisonRecordsError` when they are not valid."""
+    pp_results, pp_df = pre_post_pp_analysis_with_reversal_and_bootstrapping(
+        test_wtg=test_wtg, ref_name=ref_name, **kwargs
+    )
+    _require_uplift_and_uncertainty(pp_results, test_name=test_wtg.name, ref_name=ref_name)
+    return pp_results, pp_df
 
 
 def _require_comparison_records(
@@ -788,7 +813,7 @@ def _calc_test_ref_results(
             toggle_name=cfg.toggle.name if cfg.toggle else None,
         )
 
-    pp_results, _pp_df = pre_post_pp_analysis_with_reversal_and_bootstrapping(
+    pp_results, _pp_df = _pp_results_of_comparable_pair(
         cfg=cfg,
         test_wtg=test_wtg,
         ref_name=ref_name,
