@@ -66,7 +66,9 @@ mast or LiDAR does not share a turbine's name; each label column is true or fals
 fetches hourly ERA5 from the Open-Meteo archive and caches it; pass the result as a `Reanalysis`
 node's `records`.
 
-**Northing.** `wind_up.northing_step.discover_north_offsets(facts)` returns north offsets found
+**Northing.** `wind_up.run` finds the north offsets once when the facts declare none
+([below](#methods-and-their-output)). To find them yourself,
+`wind_up.northing_step.discover_north_offsets(facts)` returns north offsets found
 from the records valid for northing, against the reanalysis direction and the farm's own consensus.
 Declare them with `dataclasses.replace(facts, north_offsets=...)` so that every method reads the same
 northing. `wind_up.northing_step.northed_records(facts)` returns the records with the declared
@@ -379,6 +381,22 @@ A method is anything with a `name` and `estimate(facts, analyses) -> list[Analys
 `wind_up.MethodConfigurationError`. One subject that cannot be measured is left unmeasured, with a
 warning, and the others are answered.
 
+**One run of a wind farm.** `wind_up.run(facts, analyses, methods=[...])` is the recommended way to
+call methods. It finds the north offsets once when the facts declare none (naming the reanalysis
+node to anchor to with `reanalysis=` when the facts hold several), gives every method the same facts,
+and returns a `FarmRun`:
+
+| Field | Holds |
+|---|---|
+| `facts` | The facts every method received, with the north offsets found |
+| `outputs` | Per method name, its `AnalysisOutput` per analysis, in order |
+| `failures` | Per method that failed for a reason other than its configuration, the error; the other methods still answer |
+| `warnings` | The run's own warnings: the northing found or why none was, and each failure |
+
+With `out_dir=`, the northing found is written with its plots under `northing/`. Declared north
+offsets are used as given. A method called on its own, on facts without north offsets, reads the
+nacelle positions as they are.
+
 | Method | Import | Modifications | Status |
 |---|---|---|---|
 | Toggle energy ratio | `wind_up.methods.ToggleEnergyRatioMethod` | toggle | In the installed package |
@@ -398,7 +416,8 @@ planner's reason as a high warning.
   toggle phase against its plan's power references, so subjects whose toggles start, stop or are
   interrupted on different dates are each measured over their own.
 - **Binned power curve.** Subjects that share a plan are compared together, with the plan's power
-  references, after one v0 preprocessing over every group's records. A prepost before period runs
+  references, after one v0 preprocessing of the facts' whole record, shared by every analysis and
+  report of the call and independent of them. A prepost before period runs
   from the plan's start to the changeover and the after period from the changeover's end to the
   plan's end; the option `years_offset_for_pre_period` keeps wind-up 0.x's dates instead
   ([migrating from 0.x](migrating-from-0.x.md)). Each subject's sigma is its own. In a prepost

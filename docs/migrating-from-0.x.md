@@ -82,9 +82,12 @@ On this route some things that were configuration in 0.x come from the facts ins
   it is derived as the record's period less the availability counter, and is missing where the
   counter is. To keep a downtime definition of your own, give the records a
   `ShutdownDuration` column before building the facts; it is then used as given.
-- **Northing.** The facts' declared `north_offsets` are used, not v0's own northing corrections.
-  With no declared offsets, the option `optimize_northing_corrections` lets v0 find its own;
-  giving both raises an error.
+- **Northing.** The facts' declared `north_offsets` are used, not v0's own northing corrections,
+  and the option `optimize_northing_corrections` is refused. With no declared offsets,
+  `wind_up.run` finds them once before the methods run; a method called on its own reads the
+  nacelle positions as they are and says so in a warning.
+- **Preprocessing.** v0 preprocesses the facts' whole record once, whatever the analyses. To
+  reproduce a 0.x result, give records that start at its long-term period and end with its analysis.
 - **Dates and references** come from each subject's plan (`facts.plan`): the before period runs
   from the plan's start to the changeover, the after period from the changeover's end to the plan's
   end, and the references are the plan's power references. The options `years_offset_for_pre_period`

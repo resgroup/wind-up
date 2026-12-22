@@ -23,6 +23,7 @@ they are checked by hand, in two steps on the machine the reference ran on:
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import traceback
 import warnings
@@ -204,7 +205,6 @@ def t13(inputs: Path, *, hot_repo: Path, out: Path, config_only: bool) -> None:
             "years_for_detrend",
             "ws_bin_width",
             "reanalysis_method",
-            "optimize_northing_corrections",
         )
     }
     method = BinnedPowerCurveMethod(
@@ -274,7 +274,6 @@ def dy(inputs: Path, *, hot_repo: Path, out: Path, which: set[str], config_only:
                 "years_for_detrend",
                 "ws_bin_width",
                 "reanalysis_method",
-                "optimize_northing_corrections",
             )
         },
         "toggle": {
@@ -294,14 +293,21 @@ def dy(inputs: Path, *, hot_repo: Path, out: Path, which: set[str], config_only:
             changes="dynamic yaw",
             subjects=controlled,
             references=references,
-            exclude_labels=[STEERING_USED_LABEL],
             period=(None, end),
             plan_settings=WHOLE_PERIOD,
             report="aep",
         )
-        # 0.7.1 dropped the steering records before preprocessing, so they leave the long-term distribution too.
-        method = BinnedPowerCurveMethod(options=options, analysis_label_stage="preprocessing", **common)
-        _run(method, facts, [cc], out=out, config_only=config_only)
+        # 0.7.1 dropped the controlled turbines' steering records before preprocessing, so they leave the
+        # long-term distribution too: a label withholding them from the uplift does the same.
+        dropped = f"{STEERING_USED_LABEL} on controlled"
+        is_controlled = scada[COLUMNS.turbine].astype(str).isin(controlled)
+        cc_facts = dataclasses.replace(
+            facts,
+            records=scada.assign(**{dropped: scada[STEERING_USED_LABEL].to_numpy(dtype=bool) & is_controlled}),
+            labels=[*facts.labels, Label(name=dropped, column=dropped, withholds={"uplift"})],
+        )
+        method = BinnedPowerCurveMethod(options=options, **common)
+        _run(method, cc_facts, [cc], out=out, config_only=config_only)
     if "ws" in which:
         order = list(facts.turbine_names)
         for steer in steers.itertuples():
