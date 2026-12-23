@@ -255,12 +255,9 @@ class TestConfigurationFromTheFacts:
         method = _method(tmp_path)
         assert _config(method, ff.facts(), _analysis(report="aep"), use_lt_distribution=True).use_lt_distribution
 
-    def test_both_reports_run_in_their_own_folders(self, tmp_path: Path) -> None:
-        method = _method(tmp_path)
-        analysis = _analysis(report=("aep", "campaign"))
-        aep = _config(method, ff.facts(), analysis, use_lt_distribution=True)
-        campaign = _config(method, ff.facts(), analysis, use_lt_distribution=False)
-        assert aep.out_dir != campaign.out_dir
+    def test_a_run_writes_to_the_analysis_folder(self, tmp_path: Path) -> None:
+        cfg = _config(_method(tmp_path), ff.facts(), _analysis(report=("aep", "campaign")), use_lt_distribution=True)
+        assert cfg.out_dir == tmp_path / "an analysis"
 
     def test_exclusions_installation_windows_and_northing(self, tmp_path: Path) -> None:
         window = (ff.at(1), ff.at(2))
@@ -549,9 +546,16 @@ class _Pipeline:
     """v0's pipeline replaced: records what it was given and returns fixed test-reference results."""
 
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, *, fails: bool = False, unmeasured: str = "", refs_tested: bool = False
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        fails: bool = False,
+        unmeasured: str = "",
+        refs_tested: bool = False,
+        campaign_uplift: float | None = None,
     ) -> None:
         self.refs_tested = refs_tested
+        self.campaign_uplift = campaign_uplift
         self.calls: list[dict] = []
         self.runs: list[AssessmentInputs] = []
         self.fails = fails
@@ -580,6 +584,8 @@ class _Pipeline:
         if self.refs_tested:
             tested = [_pairs([r], [o for o in references if o != r], uplift=0.001) for r in references]
             pairs = pd.concat([pairs, *tested], ignore_index=True)
+        if self.campaign_uplift is not None and cfg.report_campaign_uplift:
+            pairs = pairs.assign(uplift_frc_campaign=self.campaign_uplift, unc_one_sigma_frc_campaign=0.01)
         if self.unmeasured == "nan":
             return pairs.assign(uplift_frc=np.nan, unc_one_sigma_frc=np.nan)
         if self.unmeasured == "missing":
@@ -663,13 +669,37 @@ class TestAnsweringAnalyses:
         method.estimate(ff.facts(), [_analysis()])
         assert pipeline.calls[0]["plot_cfg"].skip_per_turbine_plots is not per_turbine_plots
 
-    def test_both_reports_take_two_runs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        pipeline = _Pipeline(monkeypatch)
+    def test_both_reports_come_from_one_run(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        pipeline = _Pipeline(monkeypatch, campaign_uplift=0.03)
         (out,) = _method(tmp_path, auto_choose_refs=False).estimate(ff.facts(), [_analysis(report=("aep", "campaign"))])
-        assert [r.cfg.use_lt_distribution for r in pipeline.runs] == [True, False]
-        assert np.isfinite(out.aep_uplift)
-        assert np.isfinite(out.campaign_uplift)
+        (run,) = pipeline.runs
+        assert (run.cfg.use_lt_distribution, run.cfg.report_campaign_uplift) == (True, True)
+        assert (out.aep_uplift, out.campaign_uplift) == pytest.approx((0.02, 0.03))
         assert set(out.per_reference["report"]) == {"aep", "campaign"}
+        assert not [c for c in out.per_reference.columns if c.endswith("_campaign")]
+        by_report = out.per_reference.groupby("report")["uplift_frc"].first()
+        assert by_report.to_dict() == pytest.approx({"aep": 0.02, "campaign": 0.03})
+
+    @pytest.mark.parametrize(("report", "long_term"), [("aep", True), ("campaign", False)])
+    def test_one_report_asks_v0_for_that_uplift_alone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report: str, *, long_term: bool
+    ) -> None:
+        pipeline = _Pipeline(monkeypatch)
+        _method(tmp_path).estimate(ff.facts(), [_analysis(report=report)])
+        (run,) = pipeline.runs
+        assert (run.cfg.use_lt_distribution, run.cfg.report_campaign_uplift) == (long_term, False)
+
+    def test_a_pair_without_a_valid_campaign_uplift_is_left_out_of_the_campaign_report(self) -> None:
+        pairs = _pairs(["T1"], ["T2", "T3"]).assign(
+            uplift_frc_campaign=[0.03, np.nan], unc_one_sigma_frc_campaign=[0.01, 0.01]
+        )
+        aep = binned_power_curve._report_pairs(pairs, report="aep", both=True)  # noqa: SLF001
+        campaign = binned_power_curve._report_pairs(pairs, report="campaign", both=True)  # noqa: SLF001
+        assert list(aep["ref"]) == ["T2", "T3"]
+        assert list(aep.columns) == list(_pairs(["T1"], ["T2"]).columns)
+        assert list(campaign["ref"]) == ["T2"]
+        assert campaign["uplift_frc"].tolist() == [0.03]
+        assert set(campaign.columns) == set(aep.columns)
 
     def test_a_run_that_fails_leaves_every_subject_unmeasured(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -829,7 +859,7 @@ class TestPlacebo:
                 "sigma_test": [0.008, 0.02],
             }
         )
-        monkeypatch.setattr(BinnedPowerCurveMethod, "_run", lambda *_a, **_k: [(trdf, tdf)])
+        monkeypatch.setattr(BinnedPowerCurveMethod, "_run", lambda *_a, **k: {r: [(trdf, tdf)] for r in k["reports"]})
         monkeypatch.setattr(binned_power_curve, "_actual_energy", lambda _pairs: 100.0)
         analysis = _analysis(
             changes="control",
@@ -924,7 +954,9 @@ class TestTheHeadlineOverSeveralGroups:
             )
             return trdf, tdf
 
-        monkeypatch.setattr(BinnedPowerCurveMethod, "_run", lambda *_a, **_k: [group("T1"), group("T2")])
+        monkeypatch.setattr(
+            BinnedPowerCurveMethod, "_run", lambda *_a, **k: {r: [group("T1"), group("T2")] for r in k["reports"]}
+        )
         monkeypatch.setattr(binned_power_curve, "_actual_energy", lambda _pairs: 100.0)
         control = Change(
             name="control",
@@ -959,7 +991,7 @@ class TestPreprocessing:
         ]
         _method(tmp_path, auto_choose_refs=False).estimate(ff.facts(), analyses)
         assert len(pipeline.calls) == 1
-        assert len(pipeline.runs) == 3
+        assert len(pipeline.runs) == 2
 
     def test_it_covers_the_whole_record_and_names_no_analysis(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

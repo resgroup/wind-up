@@ -12,7 +12,7 @@ from three places:
   settling time, and the timebase;
 * the analysis and its plans: the subjects, each group's span, changeover and power references,
   and which uplift it reports (an AEP uplift turns on v0's long-term distribution, a campaign uplift
-  turns it off; both is two runs);
+  turns it off; both come from one comparison);
 * the method's own ``options``, any field of v0's ``WindUpConfig`` the facts and the analysis do
   not set, and ``turbine_type``, the fields of v0's ``TurbineType`` beyond rotor diameter and
   rated power.
@@ -60,6 +60,7 @@ from wind_up_v0.constants import TIMESTAMP_COL, DataColumns
 from wind_up_v0.interface import AssessmentInputs, PrePostSplitter
 from wind_up_v0.main_analysis import run_wind_up_analysis
 from wind_up_v0.models import Asset, MastOrLidar, PlotConfig, PrePost, Turbine, TurbineType, WindUpConfig
+from wind_up_v0.pp_analysis import CAMPAIGN_SUFFIX
 from wind_up_v0.reanalysis_data import MastOrLiDARDataset, ReanalysisDataset
 from wind_up_v0.smart_data import add_smart_lat_long_to_cfg
 
@@ -88,6 +89,7 @@ FACT_FIELDS = frozenset(
         "northing_corrections_utc",
         "optimize_northing_corrections",
         "use_lt_distribution",
+        "report_campaign_uplift",
     }
 )
 # v0's toggle fields an option may set; the rest come from the facts.
@@ -287,10 +289,9 @@ class BinnedPowerCurveMethod:
                 }
         per_reference: list[pd.DataFrame] = []
         combined: dict[str, list[pd.DataFrame]] = {}
-        for report in (r for r in (AEP, CAMPAIGN) if r in analysis.report):
-            run = self._run_or_reason(
-                facts, analysis, groups=groups, use_lt_distribution=report == AEP, preprocessing=preprocessing
-            )
+        reports = [r for r in (AEP, CAMPAIGN) if r in analysis.report]
+        run = self._run_or_reason(facts, analysis, groups=groups, reports=reports, preprocessing=preprocessing)
+        for report in reports:
             if isinstance(run, str):
                 for _, members in groups:
                     for subject in members:
@@ -299,7 +300,7 @@ class BinnedPowerCurveMethod:
                             AnalysisWarning(severity="high", step=MEASURE_STEP, turbine=subject, message=message)
                         )
                 continue
-            for (plan, members), (trdf, tdf) in zip(groups, run, strict=True):
+            for (plan, members), (trdf, tdf) in zip(groups, run[report], strict=True):
                 per_reference.append(trdf.assign(report=report, plan=_plan_label(plan)))
                 if isinstance(tdf, str):
                     for subject in members:
@@ -398,16 +399,14 @@ class BinnedPowerCurveMethod:
         analysis: AnalysisSpec,
         *,
         groups: Sequence[tuple[AnalysisPlan, list[str]]],
-        use_lt_distribution: bool,
+        reports: Sequence[str],
         preprocessing: _Preprocessing,
-    ) -> list[tuple[pd.DataFrame, pd.DataFrame | str]] | str:
+    ) -> dict[str, list[tuple[pd.DataFrame, pd.DataFrame | str]]] | str:
         """Return :meth:`_run`'s results, or why v0 could not run for want of data."""
         if not groups:
             return "no subject could be planned"
         try:
-            return self._run(
-                facts, analysis, groups=groups, use_lt_distribution=use_lt_distribution, preprocessing=preprocessing
-            )
+            return self._run(facts, analysis, groups=groups, reports=reports, preprocessing=preprocessing)
         except MethodConfigurationError:
             raise
         except (ValueError, RuntimeError) as error:
@@ -419,13 +418,14 @@ class BinnedPowerCurveMethod:
         analysis: AnalysisSpec,
         *,
         groups: Sequence[tuple[AnalysisPlan, list[str]]],
-        use_lt_distribution: bool,
+        reports: Sequence[str],
         preprocessing: _Preprocessing,
-    ) -> list[tuple[pd.DataFrame, pd.DataFrame | str]]:
-        """Return each group's v0 per test-reference results and their combination per turbine.
+    ) -> dict[str, list[tuple[pd.DataFrame, pd.DataFrame | str]]]:
+        """Return, per report, each group's v0 per test-reference results and their combination per turbine.
 
-        v0 compares each group with its own configuration, on the preprocessed records. A group's
-        combination is the reason instead when v0 cannot combine its results.
+        v0 compares each group once with its own configuration, on the preprocessed records, and
+        gives both uplifts from that comparison when both are reported. A group's combination is the
+        reason instead when v0 cannot combine its results.
         """
         configs = [
             self._config(
@@ -433,7 +433,8 @@ class BinnedPowerCurveMethod:
                 analysis,
                 plan=plan,
                 subjects=members,
-                use_lt_distribution=use_lt_distribution,
+                use_lt_distribution=AEP in reports,
+                report_campaign_uplift=len(reports) > 1,
                 groups=len(groups),
             )
             for plan, members in groups
@@ -453,7 +454,7 @@ class BinnedPowerCurveMethod:
         inputs = preprocessing.inputs(configs[0])
         metadata = preprocessing.metadata
         left_out = _comparison_exclusions(facts, analysis)
-        results: list[tuple[pd.DataFrame, pd.DataFrame | str]] = []
+        results: dict[str, list[tuple[pd.DataFrame, pd.DataFrame | str]]] = {r: [] for r in reports}
         for cfg, group_toggle_df in zip(configs, toggle_dfs, strict=True):
             cfg = add_smart_lat_long_to_cfg(md=metadata, cfg=cfg)  # noqa: PLW2901
             plot_cfg = self._plot_config(cfg)
@@ -470,17 +471,19 @@ class BinnedPowerCurveMethod:
                     for t in cfg.test_wtgs
                 },
             )
-            trdf = run_wind_up_analysis(group_inputs)
-            try:
-                tdf = combine_results(
-                    trdf,
-                    auto_choose_refs=self.auto_choose_refs,
-                    plot_config=plot_cfg if self.save_plots else None,
-                )
-            except (ValueError, KeyError) as error:
-                results.append((trdf, f"{type(error).__name__}: {error}"))
-                continue
-            results.append((trdf, tdf))
+            pairs = run_wind_up_analysis(group_inputs)
+            for report in reports:
+                trdf = _report_pairs(pairs, report=report, both=len(reports) > 1)
+                try:
+                    tdf = combine_results(
+                        trdf,
+                        auto_choose_refs=self.auto_choose_refs,
+                        plot_config=plot_cfg if self.save_plots and report == reports[0] else None,
+                    )
+                except (ValueError, KeyError) as error:
+                    results[report].append((trdf, f"{type(error).__name__}: {error}"))
+                    continue
+                results[report].append((trdf, tdf))
         return results
 
     def _plot_config(self, cfg: WindUpConfig) -> PlotConfig:
@@ -500,6 +503,7 @@ class BinnedPowerCurveMethod:
         plan: AnalysisPlan,
         subjects: Sequence[str],
         use_lt_distribution: bool,
+        report_campaign_uplift: bool = False,
         groups: int = 1,
     ) -> WindUpConfig:
         """Return v0's configuration comparing ``subjects``, which share ``plan``.
@@ -533,8 +537,7 @@ class BinnedPowerCurveMethod:
         else:
             first = plan.changeover[1]
         out_root = Path(self.out_dir) if self.out_dir is not None else Path(tempfile.mkdtemp(prefix="v0_"))
-        suffix = "" if len(analysis.report) == 1 else ("_aep" if use_lt_distribution else "_campaign")
-        folder = out_root / f"{analysis.name}{suffix}"
+        folder = out_root / analysis.name
         if groups > 1:
             folder = folder / "_".join(subjects)
         cfg: dict[str, Any] = {
@@ -548,6 +551,7 @@ class BinnedPowerCurveMethod:
             "upgrade_first_dt_utc_start": first,
             "analysis_last_dt_utc_start": last,
             "use_lt_distribution": use_lt_distribution,
+            "report_campaign_uplift": report_campaign_uplift,
             "asset": Asset(name=self.site_name, wtgs=turbines, masts_and_lidars=_masts_and_lidars(facts)),
             "exclusion_periods_utc": _exclusion_periods(facts),
             "northing_corrections_utc": [
@@ -663,6 +667,27 @@ class BinnedPowerCurveMethod:
                 if column not in records:
                     additions[column] = wind[measurement.columns[role]].to_numpy()
         return records.assign(**additions) if additions else records
+
+
+def _report_pairs(pairs: pd.DataFrame, *, report: str, both: bool) -> pd.DataFrame:
+    """Return v0's test-reference results for one report, from a comparison that may hold both.
+
+    A comparison holding both has the campaign results in columns ending :data:`CAMPAIGN_SUFFIX`; the
+    campaign report takes them in place of the long-term ones, without a pair whose campaign uplift or
+    uncertainty is not valid.
+    """
+    if not both:
+        return pairs
+    suffixed = [c for c in pairs.columns if c.endswith(CAMPAIGN_SUFFIX)]
+    if report == AEP:
+        return pairs.drop(columns=suffixed)
+    renamed = {c: c.removesuffix(CAMPAIGN_SUFFIX) for c in suffixed}
+    campaign = pairs.drop(columns=list(renamed.values()), errors="ignore").rename(columns=renamed)
+    if not suffixed:
+        return campaign
+    uplift, sigma = campaign["uplift_frc"], campaign["unc_one_sigma_frc"]
+    valid = np.isfinite(uplift.astype(float)) & np.isfinite(sigma.astype(float)) & (sigma.astype(float) > 0)
+    return campaign[valid].reset_index(drop=True)
 
 
 def _group_total(measured: pd.DataFrame) -> tuple[float, float]:

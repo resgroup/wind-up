@@ -250,3 +250,59 @@ def test_bootstrapping_results_are_unchanged(
 
     assert pp_results["unc_one_sigma_bootstrap_frc"] == expected_bootstrap_unc
     assert pp_results["uplift_p95_frc"] == expected_p95
+
+
+@pytest.mark.parametrize("ref_name", ["LSA_T12", "LSA_T13"])
+def test_reporting_the_campaign_uplift_too_gives_what_two_separate_analyses_give(
+    test_lsa_t13_config: WindUpConfig, ref_name: str
+) -> None:
+    cfg = test_lsa_t13_config
+    cfg.bootstrap_runs_override = 8
+    lt_df = pd.read_parquet(TEST_DATA_FLD / "LSA_T13_lt_wtg_df_filt.parquet")
+
+    def analyse(*, lt_df: pd.DataFrame | None, report_campaign_uplift: bool) -> tuple[dict, pd.DataFrame]:
+        results, pp_df = pre_post_pp_analysis_with_reversal_and_bootstrapping(
+            cfg=cfg.model_copy(update={"report_campaign_uplift": report_campaign_uplift}),
+            test_wtg=next(x for x in cfg.asset.wtgs if x.name == "LSA_T13"),
+            ref_name=ref_name,
+            lt_df=lt_df,
+            pre_df=pd.read_parquet(TEST_DATA_FLD / "LSA_T13_LSA_T12_pre_df.parquet"),
+            post_df=pd.read_parquet(TEST_DATA_FLD / "LSA_T13_LSA_T12_post_df.parquet"),
+            ws_col="ref_ws_detrended",
+            pw_col="test_pw_clipped",
+            wd_col="ref_YawAngleMean",
+            plot_cfg=None,
+            random_seed=0,
+        )
+        del results["time_calculated"]
+        return results, pp_df
+
+    long_term, long_term_df = analyse(lt_df=lt_df, report_campaign_uplift=False)
+    campaign, _ = analyse(lt_df=None, report_campaign_uplift=False)
+    both, both_df = analyse(lt_df=lt_df, report_campaign_uplift=True)
+
+    assert_frame_equal(both_df, long_term_df)
+    assert {k: v for k, v in both.items() if not k.endswith("_campaign")} == pytest.approx(long_term, nan_ok=True)
+    together = {k.removesuffix("_campaign"): v for k, v in both.items() if k.endswith("_campaign")}
+    assert together == pytest.approx(campaign, rel=1e-12, nan_ok=True)
+    assert long_term["uplift_frc"] != campaign["uplift_frc"]
+
+
+def test_without_a_long_term_distribution_the_campaign_uplift_is_not_reported_twice(
+    test_lsa_t13_config: WindUpConfig,
+) -> None:
+    cfg = test_lsa_t13_config.model_copy(update={"report_campaign_uplift": True, "bootstrap_runs_override": 3})
+    results, _ = pre_post_pp_analysis_with_reversal_and_bootstrapping(
+        cfg=cfg,
+        test_wtg=next(x for x in cfg.asset.wtgs if x.name == "LSA_T13"),
+        ref_name="LSA_T12",
+        lt_df=None,
+        pre_df=pd.read_parquet(TEST_DATA_FLD / "LSA_T13_LSA_T12_pre_df.parquet"),
+        post_df=pd.read_parquet(TEST_DATA_FLD / "LSA_T13_LSA_T12_post_df.parquet"),
+        ws_col="ref_ws_detrended",
+        pw_col="test_pw_clipped",
+        wd_col="ref_YawAngleMean",
+        plot_cfg=None,
+        random_seed=0,
+    )
+    assert not [k for k in results if k.endswith("_campaign")]
