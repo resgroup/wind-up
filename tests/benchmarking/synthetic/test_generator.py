@@ -268,3 +268,35 @@ def test_the_first_treated_record_takes_its_start_setpoint_from_the_record_befor
     second = (free[HOT_COLUMNS.turbine] == "T01") & (free.index == changeover + pd.Timedelta(minutes=10))
     assert dropped.loc[first, HOT_COLUMNS.active_power].item() == free.loc[first, HOT_COLUMNS.active_power].item()
     assert dropped.loc[second, HOT_COLUMNS.active_power].item() < free.loc[second, HOT_COLUMNS.active_power].item()
+
+
+def test_a_toggle_frame_upgrades_its_on_records_alone() -> None:
+    wf_df = _wf_df(periods=12)
+    stamps = wf_df.index.unique()
+    frame = pd.DataFrame({"toggle_on": [True, True, False, False, False, True]}, index=stamps[2:8])
+    dataset = generate_dataset(
+        scada_df=wf_df,
+        test_wtgs=["T01"],
+        upgrades=[ConstantCpChange(delta=0.1)],
+        mode="toggle",
+        upgrade_timing=frame,
+    )
+    test = dataset.synthetic_df[dataset.synthetic_df[HOT_COLUMNS.turbine] == "T01"]
+    changed = test[HOT_COLUMNS.active_power].to_numpy() > 1000.0
+    assert list(stamps[changed]) == [stamps[2], stamps[3], stamps[7]]
+    assert dataset.run_metadata["upgrade_timing"] == "toggle frame"
+    other = dataset.synthetic_df[dataset.synthetic_df[HOT_COLUMNS.turbine] == "T02"]
+    assert (other[HOT_COLUMNS.active_power] == 1000.0).all()
+
+
+def test_a_toggle_frame_is_refused_for_a_prepost_campaign() -> None:
+    wf_df = _wf_df(periods=12)
+    frame = pd.DataFrame({"toggle_on": [True]}, index=wf_df.index.unique()[:1])
+    with pytest.raises(TypeError, match="toggle only"):
+        generate_dataset(
+            scada_df=wf_df,
+            test_wtgs=["T01"],
+            upgrades=[ConstantCpChange(delta=0.1)],
+            mode="prepost",
+            upgrade_timing=frame,
+        )

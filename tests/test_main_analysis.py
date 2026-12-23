@@ -378,3 +378,21 @@ class TestSkippedPair:
         monkeypatch.setattr(main_analysis, "_calc_test_ref_results", lambda **kwargs: {"ref": kwargs["ref_name"]})
         result = _test_ref_results_or_skip(test_wtg=test_marge_config.test_wtgs[0], ref_name="T2")
         assert result == {"ref": "T2"}
+
+
+def _toggled_detrend_df(on: list[object], off: list[object]) -> pd.DataFrame:
+    index = pd.date_range("2024-01-01", periods=len(on), freq="10min", tz="UTC", name=TIMESTAMP_COL)
+    return pd.DataFrame({"test_toggle_on": on, "test_toggle_off": off}, index=index)
+
+
+def test_detrend_rows_from_the_first_toggle_on_are_kept_only_where_toggled_off() -> None:
+    df = _toggled_detrend_df(
+        on=[np.nan, False, True, False, False, True], off=[np.nan, False, False, True, False, False]
+    )
+    kept = main_analysis._drop_toggled_detrend_rows(df)  # noqa: SLF001
+    assert list(kept.index) == [df.index[0], df.index[1], df.index[3]]
+
+
+def test_detrend_rows_that_never_see_a_toggle_on_are_all_kept() -> None:
+    df = _toggled_detrend_df(on=[np.nan, np.nan, False], off=[np.nan, np.nan, False])
+    assert_frame_equal(main_analysis._drop_toggled_detrend_rows(df), df)  # noqa: SLF001

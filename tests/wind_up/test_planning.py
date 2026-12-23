@@ -187,14 +187,20 @@ def test_the_plans_table_has_a_row_per_subject_and_says_why_one_is_unplanned(tmp
 SCHEDULE = ToggleSchedule(period=2 * DAY)
 
 
-def test_a_toggle_plan_spans_the_toggle_phase_with_every_eligible_reference() -> None:
+def test_a_toggle_plan_spans_the_toggle_phase_with_the_best_ranked_references() -> None:
     trial = modification(name="control", timing=[(day(100), SCHEDULE), (day(160), "on")])
     wide = dataclasses.replace(SETTINGS, max_reference_distance_d=30.0)
     plans = farm(trial).plan(analysis("control", mode="toggle", plan_settings=wide))
     plan = plans.plans["T1"]
     assert (plan.start, plan.end) == (day(100), day(160))
-    assert plan.power_references == ("T2", "T3", "T4", "T5", "T6")
+    assert plan.power_references == ("T2", "T3")
+    assert plan.reserves == ("T4", "T5", "T6")
+    assert plan.waking_only["T4"] == "reserve: beyond the best-ranked 2"
+    assert (plan.k, plan.pool_rule_met) == (2, True)
     assert plans.warnings == ()
+    more = dataclasses.replace(wide, k=5)
+    every = farm(trial).plan(analysis("control", mode="toggle", plan_settings=more)).plans["T1"]
+    assert every.power_references == ("T2", "T3", "T4", "T5", "T6")
     row = plans.table().iloc[0]
     assert pd.isna(row["pre_start"])
     assert pd.isna(row["pre_end"])

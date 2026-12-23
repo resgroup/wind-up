@@ -117,10 +117,6 @@ class TestOptions:
         with pytest.raises(MethodConfigurationError, match="turbine_type fields"):
             BinnedPowerCurveMethod(turbine_type={"rated_power_kw": 2000.0})
 
-    def test_an_unknown_analysis_label_stage_is_refused(self) -> None:
-        with pytest.raises(MethodConfigurationError, match="analysis_label_stage"):
-            BinnedPowerCurveMethod(analysis_label_stage="detrending")  # type: ignore[arg-type]
-
     def test_a_required_turbine_type_field_missing_is_named(self, tmp_path: Path) -> None:
         method = _method(tmp_path, turbine_type={})
         with pytest.raises(MethodConfigurationError, match="normal_operation_pitch_range"):
@@ -137,11 +133,10 @@ class TestOptions:
         with pytest.raises(MethodConfigurationError, match="measures one modification"):
             _method(tmp_path).estimate(facts, [_analysis(changes=["blades", "tune"])])
 
-    def test_declared_north_offsets_and_v0s_own_optimiser_together_are_refused(self, tmp_path: Path) -> None:
-        method = _method(tmp_path, options={**OPTIONS, "optimize_northing_corrections": True})
-        facts = ff.facts(north_offsets=[("T1", ff.at(0), 3.0)])
-        with pytest.raises(MethodConfigurationError, match="one or the other"):
-            method.estimate(facts, [_analysis()])
+    @pytest.mark.parametrize("value", [True, False])
+    def test_v0s_own_northing_is_refused(self, *, value: bool) -> None:
+        with pytest.raises(MethodConfigurationError, match="optimize_northing_corrections"):
+            BinnedPowerCurveMethod(options={**OPTIONS, "optimize_northing_corrections": value})
 
     def test_the_before_period_is_the_plans_by_default(self, tmp_path: Path) -> None:
         cfg = _config(_method(tmp_path), ff.facts(), _analysis(period=(ff.at(1), ff.at(5))), use_lt_distribution=False)
@@ -260,12 +255,9 @@ class TestConfigurationFromTheFacts:
         method = _method(tmp_path)
         assert _config(method, ff.facts(), _analysis(report="aep"), use_lt_distribution=True).use_lt_distribution
 
-    def test_both_reports_run_in_their_own_folders(self, tmp_path: Path) -> None:
-        method = _method(tmp_path)
-        analysis = _analysis(report=("aep", "campaign"))
-        aep = _config(method, ff.facts(), analysis, use_lt_distribution=True)
-        campaign = _config(method, ff.facts(), analysis, use_lt_distribution=False)
-        assert aep.out_dir != campaign.out_dir
+    def test_a_run_writes_to_the_analysis_folder(self, tmp_path: Path) -> None:
+        cfg = _config(_method(tmp_path), ff.facts(), _analysis(report=("aep", "campaign")), use_lt_distribution=True)
+        assert cfg.out_dir == tmp_path / "an analysis"
 
     def test_exclusions_installation_windows_and_northing(self, tmp_path: Path) -> None:
         window = (ff.at(1), ff.at(2))
@@ -402,10 +394,8 @@ class TestToggleConfiguration:
 
 class TestExcludedRecords:
     @staticmethod
-    def _excluded(facts: WindFarmFacts, analysis: AnalysisSpec, *, analysis_labels: bool = False) -> pd.Series:
-        mask = binned_power_curve._excluded_records(  # noqa: SLF001
-            facts, analysis, first=ff.at(3), analysis_labels=analysis_labels
-        )
+    def _excluded(facts: WindFarmFacts, analysis: AnalysisSpec | None = None) -> pd.Series:  # noqa: ARG004
+        mask = binned_power_curve._excluded_records(facts)  # noqa: SLF001
         return pd.Series(mask, index=pd.MultiIndex.from_arrays([facts.records.index, facts.records[ff.COLS.turbine]]))
 
     @staticmethod
@@ -473,35 +463,26 @@ class TestExcludedRecords:
         excluded = self._excluded(ff.facts(frame, operating_states=config), _analysis())
         assert excluded.groupby(level=1).sum().to_dict() == {"T1": 0, "T2": 0, "T3": 6, "T4": 0}
 
-    def test_an_analysis_label_at_preprocessing_excludes_subject_records_only(self) -> None:
-        facts = ff.facts(self._labelled((1, 2)), labels=[Label(name="steered", column="flag")])
-        excluded = self._excluded(facts, _analysis(exclude_labels=["steered"]), analysis_labels=True)
-        assert excluded.groupby(level=1).sum().to_dict() == {"T1": 6, "T2": 0, "T3": 0, "T4": 0}
-        included = self._excluded(facts, _analysis(include_labels=["steered"]), analysis_labels=True)
-        assert included.groupby(level=1).sum().to_dict() == {"T1": 30, "T2": 0, "T3": 0, "T4": 0}
-
-    def test_an_analysis_label_at_comparison_excludes_nothing(self) -> None:
-        facts = ff.facts(self._labelled((1, 2)), labels=[Label(name="steered", column="flag")])
-        assert not self._excluded(facts, _analysis(exclude_labels=["steered"])).any()
-
-    def test_comparison_exclusions_are_each_subjects_left_out_timestamps(self) -> None:
-        facts = ff.facts(self._labelled((1, 2)), labels=[Label(name="steered", column="flag")])
-        analysis = _analysis(subjects=["T1", "T4"], references=["T2"], exclude_labels=["steered"])
-        exclusions = binned_power_curve._comparison_exclusions(facts, analysis)  # noqa: SLF001
-        expected = pd.date_range(ff.at(1), ff.at(2), freq=ff.TIMEBASE, inclusive="left")
-        assert sorted(exclusions) == ["T1", "T4"]
-        for subject in ("T1", "T4"):
-            assert exclusions[subject].equals(expected)
-
     def test_a_data_issue_withholding_uplift_excludes_its_records(self) -> None:
         issue = ff.data_issue(turbines=["T3"], timing=(ff.at(1), ff.at(2)), withholds="uplift")
         excluded = self._excluded(ff.facts(changes=[ff.permanent(), issue]), _analysis())
         assert excluded.groupby(level=1).sum().to_dict() == {"T1": 0, "T2": 0, "T3": 6, "T4": 0}
 
-    def test_a_spell_in_neither_state_excludes_from_the_first_upgraded_record(self) -> None:
-        paused = ff.modification("pause", turbines=["T2"], timing=[(ff.at(2), "neither"), (ff.at(4), "off")])
-        excluded = self._excluded(ff.facts(changes=[ff.permanent(), paused]), _analysis())
-        assert excluded.groupby(level=1).sum().to_dict() == {"T1": 0, "T2": 6, "T3": 0, "T4": 0}
+    def test_a_spell_in_neither_state_is_preprocessed_and_left_out_of_the_comparisons_it_touches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pipeline = _Pipeline(monkeypatch)
+        paused = ff.modification("pause", turbines=["T2"], timing=[(ff.at(1), "neither"), (ff.at(2), "off")])
+        facts = ff.facts(changes=[ff.permanent(), paused])
+        assert not self._excluded(facts).any()
+        analyses = [_analysis(references=["T2", "T3"]), _analysis(name="apart", references=["T3", "T4"])]
+        _method(tmp_path, auto_choose_refs=False).estimate(facts, analyses)
+        assert EXCLUDE_ROW_COL not in pipeline.calls[0]["scada_df"].columns
+        with_t2, without = (run.comparison_exclusions for run in pipeline.runs)
+        assert with_t2 is not None
+        assert without is not None
+        assert list(with_t2["T1"]) == list(pd.date_range(ff.at(1), ff.at(2), freq=ff.TIMEBASE, inclusive="left"))
+        assert len(without["T1"]) == 0
 
     def test_a_subject_switched_more_than_once_is_unplanned(self, tmp_path: Path) -> None:
         rolled_back = ff.modification(timing=[(ff.at(3), "on"), (ff.at(4), "off")])
@@ -565,9 +546,16 @@ class _Pipeline:
     """v0's pipeline replaced: records what it was given and returns fixed test-reference results."""
 
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, *, fails: bool = False, unmeasured: str = "", refs_tested: bool = False
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        fails: bool = False,
+        unmeasured: str = "",
+        refs_tested: bool = False,
+        campaign_uplift: float | None = None,
     ) -> None:
         self.refs_tested = refs_tested
+        self.campaign_uplift = campaign_uplift
         self.calls: list[dict] = []
         self.runs: list[AssessmentInputs] = []
         self.fails = fails
@@ -582,8 +570,7 @@ class _Pipeline:
             pc_per_ttype={},
             cfg=kwargs["cfg"],
             plot_cfg=kwargs["plot_cfg"],
-            pre_post_splitter=PrePostSplitter(cfg=kwargs["cfg"], toggle_df=kwargs["toggle_df"]),
-            comparison_exclusions=kwargs["comparison_exclusions"],
+            pre_post_splitter=PrePostSplitter(cfg=kwargs["cfg"], toggle_df=None),
         )
 
     def run(self, inputs: AssessmentInputs) -> pd.DataFrame:
@@ -597,6 +584,8 @@ class _Pipeline:
         if self.refs_tested:
             tested = [_pairs([r], [o for o in references if o != r], uplift=0.001) for r in references]
             pairs = pd.concat([pairs, *tested], ignore_index=True)
+        if self.campaign_uplift is not None and cfg.report_campaign_uplift:
+            pairs = pairs.assign(uplift_frc_campaign=self.campaign_uplift, unc_one_sigma_frc_campaign=0.01)
         if self.unmeasured == "nan":
             return pairs.assign(uplift_frc=np.nan, unc_one_sigma_frc=np.nan)
         if self.unmeasured == "missing":
@@ -680,13 +669,37 @@ class TestAnsweringAnalyses:
         method.estimate(ff.facts(), [_analysis()])
         assert pipeline.calls[0]["plot_cfg"].skip_per_turbine_plots is not per_turbine_plots
 
-    def test_both_reports_take_two_runs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        pipeline = _Pipeline(monkeypatch)
+    def test_both_reports_come_from_one_run(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        pipeline = _Pipeline(monkeypatch, campaign_uplift=0.03)
         (out,) = _method(tmp_path, auto_choose_refs=False).estimate(ff.facts(), [_analysis(report=("aep", "campaign"))])
-        assert [c["cfg"].use_lt_distribution for c in pipeline.calls] == [True, False]
-        assert np.isfinite(out.aep_uplift)
-        assert np.isfinite(out.campaign_uplift)
+        (run,) = pipeline.runs
+        assert (run.cfg.use_lt_distribution, run.cfg.report_campaign_uplift) == (True, True)
+        assert (out.aep_uplift, out.campaign_uplift) == pytest.approx((0.02, 0.03))
         assert set(out.per_reference["report"]) == {"aep", "campaign"}
+        assert not [c for c in out.per_reference.columns if c.endswith("_campaign")]
+        by_report = out.per_reference.groupby("report")["uplift_frc"].first()
+        assert by_report.to_dict() == pytest.approx({"aep": 0.02, "campaign": 0.03})
+
+    @pytest.mark.parametrize(("report", "long_term"), [("aep", True), ("campaign", False)])
+    def test_one_report_asks_v0_for_that_uplift_alone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report: str, *, long_term: bool
+    ) -> None:
+        pipeline = _Pipeline(monkeypatch)
+        _method(tmp_path).estimate(ff.facts(), [_analysis(report=report)])
+        (run,) = pipeline.runs
+        assert (run.cfg.use_lt_distribution, run.cfg.report_campaign_uplift) == (long_term, False)
+
+    def test_a_pair_without_a_valid_campaign_uplift_is_left_out_of_the_campaign_report(self) -> None:
+        pairs = _pairs(["T1"], ["T2", "T3"]).assign(
+            uplift_frc_campaign=[0.03, np.nan], unc_one_sigma_frc_campaign=[0.01, 0.01]
+        )
+        aep = binned_power_curve._report_pairs(pairs, report="aep", both=True)  # noqa: SLF001
+        campaign = binned_power_curve._report_pairs(pairs, report="campaign", both=True)  # noqa: SLF001
+        assert list(aep["ref"]) == ["T2", "T3"]
+        assert list(aep.columns) == list(_pairs(["T1"], ["T2"]).columns)
+        assert list(campaign["ref"]) == ["T2"]
+        assert campaign["uplift_frc"].tolist() == [0.03]
+        assert set(campaign.columns) == set(aep.columns)
 
     def test_a_run_that_fails_leaves_every_subject_unmeasured(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -716,24 +729,13 @@ class TestAnsweringAnalyses:
         frame = ff.records().assign(flag=lambda f: (f.index >= ff.at(1)) & (f.index < ff.at(2)))
         facts = ff.facts(frame, labels=[Label(name="steered", column="flag")])
         _method(tmp_path).estimate(facts, [_analysis(exclude_labels=["steered"])])
-        call = pipeline.calls[0]
-        scada = call["scada_df"]
+        scada = pipeline.calls[0]["scada_df"]
         assert "flag" not in scada.columns
         assert EXCLUDE_ROW_COL not in scada.columns
         assert scada.index.name == TIMESTAMP_COL
-        assert {s: len(t) for s, t in call["comparison_exclusions"].items()} == {"T1": 6}
-
-    def test_analysis_labels_at_preprocessing_reach_v0_flagged(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        pipeline = _Pipeline(monkeypatch)
-        frame = ff.records().assign(flag=lambda f: (f.index >= ff.at(1)) & (f.index < ff.at(2)))
-        facts = ff.facts(frame, labels=[Label(name="steered", column="flag")])
-        method = _method(tmp_path, analysis_label_stage="preprocessing")
-        method.estimate(facts, [_analysis(exclude_labels=["steered"])])
-        call = pipeline.calls[0]
-        assert call["scada_df"][EXCLUDE_ROW_COL].sum() == 6
-        assert call["comparison_exclusions"] is None
+        (run,) = pipeline.runs
+        assert run.comparison_exclusions is not None
+        assert {s: len(t) for s, t in run.comparison_exclusions.items()} == {"T1": 6}
 
     def test_the_records_reach_v0_without_the_site_state_column(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -763,7 +765,6 @@ class TestAnsweringAnalyses:
         assert [d.id for d in call["reanalysis_datasets"]] == ["node"]
         assert [d.id for d in call["mast_or_lidar_datasets"]] == ["LiDAR"]
         assert call["scada_df"]["converted"].all()
-        assert call["toggle_df"] is None
         metadata = call["metadata_df"]
         assert list(metadata["Name"]) == list(ff.NAMES)
         assert set(metadata["TimeFormat"]) == {"Start"}
@@ -773,7 +774,7 @@ class TestAnsweringAnalyses:
         pipeline = _Pipeline(monkeypatch)
         facts = _toggle_facts()
         _method(tmp_path, options=TOGGLE_OPTIONS).estimate(facts, [_analysis(changes="control", references=["T3"])])
-        pd.testing.assert_frame_equal(pipeline.calls[0]["toggle_df"], ff.toggle_frame())
+        pd.testing.assert_frame_equal(pipeline.runs[0].pre_post_splitter.toggle_df, ff.toggle_frame())
 
     def test_the_turbine_table_needs_rotor_diameters(self, tmp_path: Path) -> None:
         facts = ff.facts(turbines=ff.turbine_table().drop(columns="rotor_diameter_m"))
@@ -809,7 +810,6 @@ def test_staggered_subjects_are_preprocessed_once_and_compared_per_group(
     analysis = _analysis(subjects=["T1", "T2"], references=["T3", "T4"])
     (out,) = _method(tmp_path, auto_choose_refs=False).estimate(ff.facts(changes=[upgrade]), [analysis])
     assert len(pipeline.calls) == 1
-    assert [t.name for t in pipeline.calls[0]["cfg"].test_wtgs] == ["T1", "T2"]
     assert [[t.name for t in r.cfg.test_wtgs] for r in pipeline.runs] == [["T1"], ["T2"]]
     assert [r.cfg.upgrade_first_dt_utc_start for r in pipeline.runs] == [ff.at(2), ff.at(3)]
     assert set(out.per_reference["plan"]) == {binned_power_curve._plan_label(out.plans[t]) for t in ("T1", "T2")}  # noqa: SLF001
@@ -859,7 +859,7 @@ class TestPlacebo:
                 "sigma_test": [0.008, 0.02],
             }
         )
-        monkeypatch.setattr(BinnedPowerCurveMethod, "_run", lambda *_a, **_k: [(trdf, tdf)])
+        monkeypatch.setattr(BinnedPowerCurveMethod, "_run", lambda *_a, **k: {r: [(trdf, tdf)] for r in k["reports"]})
         monkeypatch.setattr(binned_power_curve, "_actual_energy", lambda _pairs: 100.0)
         analysis = _analysis(
             changes="control",
@@ -954,7 +954,9 @@ class TestTheHeadlineOverSeveralGroups:
             )
             return trdf, tdf
 
-        monkeypatch.setattr(BinnedPowerCurveMethod, "_run", lambda *_a, **_k: [group("T1"), group("T2")])
+        monkeypatch.setattr(
+            BinnedPowerCurveMethod, "_run", lambda *_a, **k: {r: [group("T1"), group("T2")] for r in k["reports"]}
+        )
         monkeypatch.setattr(binned_power_curve, "_actual_energy", lambda _pairs: 100.0)
         control = Change(
             name="control",
@@ -978,3 +980,55 @@ class TestTheHeadlineOverSeveralGroups:
         assert (combined.campaign_uplift, combined.campaign_sigma) == (out.campaign_uplift, out.campaign_sigma)
         assert out.campaign_uplift == pytest.approx(0.03)
         assert out.campaign_sigma == pytest.approx((0.02 / np.sqrt(2) + 0.02) / 2)
+
+
+class TestPreprocessing:
+    def test_it_runs_once_for_every_analysis_and_report(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        pipeline = _Pipeline(monkeypatch)
+        analyses = [
+            _analysis(report=("aep", "campaign")),
+            _analysis(name="later", period=(ff.at(1), ff.at(5))),
+        ]
+        _method(tmp_path, auto_choose_refs=False).estimate(ff.facts(), analyses)
+        assert len(pipeline.calls) == 1
+        assert len(pipeline.runs) == 2
+
+    def test_it_covers_the_whole_record_and_names_no_analysis(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pipeline = _Pipeline(monkeypatch)
+        facts = ff.facts()
+        _method(tmp_path).estimate(facts, [_analysis(period=(ff.at(1), ff.at(5)))])
+        cfg = pipeline.calls[0]["cfg"]
+        first, last = facts.records.index.min(), facts.records.index.max()
+        assert (cfg.lt_first_dt_utc_start, cfg.analysis_last_dt_utc_start) == (first, last)
+        assert (cfg.test_wtgs, cfg.ref_wtgs, cfg.toggle, cfg.prepost) == ([], [], None, None)
+        assert cfg.out_dir == tmp_path / binned_power_curve.PREPROCESSING_DIR
+        assert len(pipeline.calls[0]["scada_df"]) == len(facts.records)
+
+    def test_a_failure_is_not_retried(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls = []
+
+        def fails(**kwargs: Any) -> AssessmentInputs:  # noqa: ANN401
+            calls.append(kwargs)
+            msg = "no reanalysis covers the records"
+            raise ValueError(msg)
+
+        monkeypatch.setattr(binned_power_curve.AssessmentInputs, "from_cfg", fails)
+        (out,) = _method(tmp_path).estimate(ff.facts(), [_analysis(report=("aep", "campaign"))])
+        assert len(calls) == 1
+        messages = [w.message for w in out.warnings if w.severity == "high"]
+        assert len(messages) == 2
+        assert all("no reanalysis covers the records" in m for m in messages)
+
+    def test_without_north_offsets_a_warning_says_v0_reads_the_positions_as_they_are(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _Pipeline(monkeypatch)
+        columns = dataclasses.replace(ff.COLS, nacelle_position="yaw")
+        frame = ff.records().assign(yaw=200.0)
+        (bare,) = _method(tmp_path).estimate(ff.facts(frame, columns=columns), [_analysis()])
+        declared = ff.facts(frame, columns=columns, north_offsets=[("T1", ff.at(0), 3.0)])
+        (northed,) = _method(tmp_path).estimate(declared, [_analysis()])
+        assert [w.severity for w in bare.warnings if w.step == binned_power_curve.NORTHING_STEP] == ["medium"]
+        assert not [w for w in northed.warnings if w.step == binned_power_curve.NORTHING_STEP]

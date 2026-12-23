@@ -1,16 +1,18 @@
 """v0's binned power curve method behind the v1 interface.
 
-``BinnedPowerCurveMethod`` plans each analysis (:meth:`~wind_up.facts.WindFarmFacts.plan`), preprocesses
-the records once with v0, then compares each group of subjects that share a plan against the plan's
-power references (``run_wind_up_analysis``) and combines each subject's test-reference results with
-v0's ``combine_results``. Each comparison is configured from three places:
+``BinnedPowerCurveMethod`` preprocesses the facts' whole record once with v0, whatever the analyses,
+plans each analysis (:meth:`~wind_up.facts.WindFarmFacts.plan`), then compares each group of subjects
+that share a plan against the plan's power references (``run_wind_up_analysis``) and combines each
+subject's test-reference results with v0's ``combine_results``. The northing is the facts' declared
+north offsets; :func:`wind_up.run` finds them when none are declared. Each comparison is configured
+from three places:
 
 * the facts: the turbines and their positions, the non-turbine measurements, the reanalysis
   nodes, the north offsets, the exclusions and installation windows, the modification's timing and
   settling time, and the timebase;
 * the analysis and its plans: the subjects, each group's span, changeover and power references,
   and which uplift it reports (an AEP uplift turns on v0's long-term distribution, a campaign uplift
-  turns it off; both is two runs);
+  turns it off; both come from one comparison);
 * the method's own ``options``, any field of v0's ``WindUpConfig`` the facts and the analysis do
   not set, and ``turbine_type``, the fields of v0's ``TurbineType`` beyond rotor diameter and
   rated power.
@@ -18,8 +20,10 @@ v0's ``combine_results``. Each comparison is configured from three places:
 v0 keeps its own filters and waking rule and reads the records as measured. A record the facts
 withhold from the uplift by a label or an operating state override reaches v0 flagged in its
 ``exclude_row`` column, which v0 treats as it treats an excluded period. A subject's record an
-analysis's labels leave out reaches v0 as a comparison exclusion: v0 preprocesses it and counts it
-in the long-term distribution, and leaves it out of the subject's test-reference comparisons.
+analysis's labels leave out, and a timestamp at which the subject or one of its references is in a
+spell of neither state of a modification, reach v0 as comparison exclusions: v0 preprocesses them
+and counts them in the long-term distribution, and leaves them out of the subject's test-reference
+comparisons.
 """
 
 from __future__ import annotations
@@ -28,7 +32,7 @@ import dataclasses
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -45,7 +49,7 @@ from wind_up.analysis import (
 )
 from wind_up.analysis_warnings import AnalysisWarning
 from wind_up.change import DATA_ISSUE, OPERATING_CONDITION
-from wind_up.labels import NORTHING, OFF, ON, UPLIFT
+from wind_up.labels import OFF, ON, UPLIFT
 from wind_up.layout import LATITUDE_COL, LONGITUDE_COL, NAME_COL, ROTOR_DIAMETER_COL
 from wind_up.method import MethodConfigurationError
 from wind_up.planning import mode_of, write_for_inspection
@@ -56,6 +60,7 @@ from wind_up_v0.constants import TIMESTAMP_COL, DataColumns
 from wind_up_v0.interface import AssessmentInputs, PrePostSplitter
 from wind_up_v0.main_analysis import run_wind_up_analysis
 from wind_up_v0.models import Asset, MastOrLidar, PlotConfig, PrePost, Turbine, TurbineType, WindUpConfig
+from wind_up_v0.pp_analysis import CAMPAIGN_SUFFIX
 from wind_up_v0.reanalysis_data import MastOrLiDARDataset, ReanalysisDataset
 from wind_up_v0.smart_data import add_smart_lat_long_to_cfg
 
@@ -82,7 +87,9 @@ FACT_FIELDS = frozenset(
         "asset",
         "exclusion_periods_utc",
         "northing_corrections_utc",
+        "optimize_northing_corrections",
         "use_lt_distribution",
+        "report_campaign_uplift",
     }
 )
 # v0's toggle fields an option may set; the rest come from the facts.
@@ -114,8 +121,11 @@ V0_COLUMN_OF_ROLE = {
 }
 
 # The step of the method each warning belongs to, for the warnings register.
+NORTHING_STEP = 4
 MEASURE_STEP = 10
 COMBINE_STEP = 16
+
+PREPROCESSING_DIR = "preprocessing"
 
 LT_WEEK_BEFORE_TOGGLE = pd.Timedelta(days=7)
 
@@ -181,9 +191,6 @@ class BinnedPowerCurveMethod:
         and nacelle direction columns, matched by timestamp
     :param default_pitch_deg: blade pitch to use if the turbine records have no pitch column
     :param default_gen_rpm: generator speed to use if the turbine records have no generator speed column
-    :param analysis_label_stage: where v0 leaves out a subject's records the analysis's labels leave out:
-        ``comparison`` only from its test-reference comparisons, ``preprocessing`` from everything, as
-        an excluded period
     """
 
     name: str = "binned_power_curve"
@@ -199,13 +206,9 @@ class BinnedPowerCurveMethod:
     turbine_wind_measurement: str | None = None
     default_pitch_deg: float | None = None
     default_gen_rpm: float | None = None
-    analysis_label_stage: Literal["comparison", "preprocessing"] = "comparison"
 
     def __post_init__(self) -> None:
-        """Reject options the facts or the analysis set, fields v0 does not have, and an unknown label stage."""
-        if self.analysis_label_stage not in ("comparison", "preprocessing"):
-            msg = f"{self.name}: analysis_label_stage must be 'comparison' or 'preprocessing'"
-            raise MethodConfigurationError(msg)
+        """Reject options the facts or the analysis set and fields v0 does not have."""
         set_by_facts = sorted(set(self.options) & FACT_FIELDS)
         if set_by_facts:
             msg = f"{self.name}: options {set_by_facts} come from the facts and the analysis"
@@ -226,9 +229,9 @@ class BinnedPowerCurveMethod:
     def estimate(self, facts: WindFarmFacts, analyses: Sequence[AnalysisSpec]) -> list[AnalysisOutput]:
         """Answer each analysis with v0's run over its subjects, against its references.
 
-        A run that fails for want of data leaves every subject of the analysis unmeasured. Raises when
-        an analysis measures several modifications, or the facts declare north offsets and the options
-        set ``optimize_northing_corrections``.
+        v0 preprocesses the whole record once, for every analysis and report. A run that fails for
+        want of data leaves every subject of the analysis unmeasured. Raises when an analysis measures
+        several modifications.
         """
         for analysis in analyses:
             facts.check(analysis)
@@ -242,17 +245,19 @@ class BinnedPowerCurveMethod:
             msg = f"{self.name} needs the turbine table's {ROTOR_DIAMETER_COL!r}"
             raise MethodConfigurationError(msg)
         facts.columns.require_roles(["turbine", "active_power"])
-        if self.options.get("optimize_northing_corrections") and facts.north_offsets:
-            msg = (
-                f"{self.name}: the facts declare north offsets and the option optimize_northing_corrections "
-                "asks v0 to find its own; give one or the other"
-            )
-            raise MethodConfigurationError(msg)
         labels = facts.record_labels() if analyses else None
-        return [self._answer(facts, analysis, record_labels=labels) for analysis in analyses]
+        preprocessing = _Preprocessing(self, facts)
+        return [
+            self._answer(facts, analysis, preprocessing=preprocessing, record_labels=labels) for analysis in analyses
+        ]
 
     def _answer(
-        self, facts: WindFarmFacts, analysis: AnalysisSpec, *, record_labels: pd.DataFrame | None = None
+        self,
+        facts: WindFarmFacts,
+        analysis: AnalysisSpec,
+        *,
+        preprocessing: _Preprocessing,
+        record_labels: pd.DataFrame | None = None,
     ) -> AnalysisOutput:
         """Run v0 once per uplift the analysis reports, per group of subjects with one plan, and give its results.
 
@@ -284,8 +289,9 @@ class BinnedPowerCurveMethod:
                 }
         per_reference: list[pd.DataFrame] = []
         combined: dict[str, list[pd.DataFrame]] = {}
-        for report in (r for r in (AEP, CAMPAIGN) if r in analysis.report):
-            run = self._run_or_reason(facts, analysis, groups=groups, use_lt_distribution=report == AEP)
+        reports = [r for r in (AEP, CAMPAIGN) if r in analysis.report]
+        run = self._run_or_reason(facts, analysis, groups=groups, reports=reports, preprocessing=preprocessing)
+        for report in reports:
             if isinstance(run, str):
                 for _, members in groups:
                     for subject in members:
@@ -294,7 +300,7 @@ class BinnedPowerCurveMethod:
                             AnalysisWarning(severity="high", step=MEASURE_STEP, turbine=subject, message=message)
                         )
                 continue
-            for (plan, members), (trdf, tdf) in zip(groups, run, strict=True):
+            for (plan, members), (trdf, tdf) in zip(groups, run[report], strict=True):
                 per_reference.append(trdf.assign(report=report, plan=_plan_label(plan)))
                 if isinstance(tdf, str):
                     for subject in members:
@@ -339,22 +345,14 @@ class BinnedPowerCurveMethod:
         )
 
     def _northing_warnings(self, facts: WindFarmFacts) -> list[AnalysisWarning]:
-        """Return a medium warning per data issue withholding northing alone, which v0's northing reads anyway."""
-        if not self.options.get("optimize_northing_corrections"):
+        """Return a medium warning when the facts declare no north offsets for the nacelle positions v0 reads."""
+        if facts.north_offsets or facts.columns.nacelle_position is None:
             return []
-        return [
-            AnalysisWarning(
-                severity="medium",
-                step=MEASURE_STEP,
-                turbine="all",
-                message=(
-                    f"{self.name}: v0 finds its own northing over the records data issue {c.name!r} withholds from "
-                    "northing; declare north offsets to keep them out"
-                ),
-            )
-            for c in facts.changes
-            if c.kind == DATA_ISSUE and NORTHING in c.withholds and UPLIFT not in c.withholds and not c.missing
-        ]
+        message = (
+            f"{self.name}: the facts declare no north offsets, so v0 reads the nacelle positions as they are; "
+            "wind_up.run finds the offsets before the methods run"
+        )
+        return [AnalysisWarning(severity="medium", step=NORTHING_STEP, turbine="all", message=message)]
 
     def _headline(
         self,
@@ -401,13 +399,14 @@ class BinnedPowerCurveMethod:
         analysis: AnalysisSpec,
         *,
         groups: Sequence[tuple[AnalysisPlan, list[str]]],
-        use_lt_distribution: bool,
-    ) -> list[tuple[pd.DataFrame, pd.DataFrame | str]] | str:
+        reports: Sequence[str],
+        preprocessing: _Preprocessing,
+    ) -> dict[str, list[tuple[pd.DataFrame, pd.DataFrame | str]]] | str:
         """Return :meth:`_run`'s results, or why v0 could not run for want of data."""
         if not groups:
             return "no subject could be planned"
         try:
-            return self._run(facts, analysis, groups=groups, use_lt_distribution=use_lt_distribution)
+            return self._run(facts, analysis, groups=groups, reports=reports, preprocessing=preprocessing)
         except MethodConfigurationError:
             raise
         except (ValueError, RuntimeError) as error:
@@ -419,12 +418,14 @@ class BinnedPowerCurveMethod:
         analysis: AnalysisSpec,
         *,
         groups: Sequence[tuple[AnalysisPlan, list[str]]],
-        use_lt_distribution: bool,
-    ) -> list[tuple[pd.DataFrame, pd.DataFrame | str]]:
-        """Return each group's v0 per test-reference results and their combination per turbine.
+        reports: Sequence[str],
+        preprocessing: _Preprocessing,
+    ) -> dict[str, list[tuple[pd.DataFrame, pd.DataFrame | str]]]:
+        """Return, per report, each group's v0 per test-reference results and their combination per turbine.
 
-        v0 preprocesses once over every group's records, then compares each group with its own
-        configuration. A group's combination is the reason instead when v0 cannot combine its results.
+        v0 compares each group once with its own configuration, on the preprocessed records, and
+        gives both uplifts from that comparison when both are reported. A group's combination is the
+        reason instead when v0 cannot combine its results.
         """
         configs = [
             self._config(
@@ -432,16 +433,14 @@ class BinnedPowerCurveMethod:
                 analysis,
                 plan=plan,
                 subjects=members,
-                use_lt_distribution=use_lt_distribution,
+                use_lt_distribution=AEP in reports,
+                report_campaign_uplift=len(reports) > 1,
                 groups=len(groups),
             )
             for plan, members in groups
         ]
         modification = facts.measured(analysis)
-        records = self._records(facts, analysis, first=min(c.upgrade_first_dt_utc_start for c in configs))
-        metadata = _metadata(facts)
-        everyone = _preprocessing_config(configs)
-        index = pd.DatetimeIndex(records.index.unique()).sort_values()
+        index = pd.DatetimeIndex(facts.records.index.unique()).sort_values()
         toggle_dfs = [
             _toggle_frame(
                 modification,
@@ -452,23 +451,10 @@ class BinnedPowerCurveMethod:
             )
             for _, members in groups
         ]
-        toggle_df = toggle_dfs[0]
-        inputs = AssessmentInputs.from_cfg(
-            cfg=everyone,
-            plot_cfg=self._plot_config(everyone),
-            scada_df=records,
-            metadata_df=metadata,
-            toggle_df=toggle_df,
-            reanalysis_datasets=[ReanalysisDataset(id=r.name, data=r.records) for r in facts.reanalysis],
-            cache_dir=self.cache_dir,
-            mast_or_lidar_datasets=[
-                MastOrLiDARDataset(id=m.name, data=m.records) for m in facts.non_turbine_measurements
-            ],
-            comparison_exclusions=(
-                _comparison_exclusions(facts, analysis) if self.analysis_label_stage == "comparison" else None
-            ),
-        )
-        results: list[tuple[pd.DataFrame, pd.DataFrame | str]] = []
+        inputs = preprocessing.inputs(configs[0])
+        metadata = preprocessing.metadata
+        left_out = _comparison_exclusions(facts, analysis)
+        results: dict[str, list[tuple[pd.DataFrame, pd.DataFrame | str]]] = {r: [] for r in reports}
         for cfg, group_toggle_df in zip(configs, toggle_dfs, strict=True):
             cfg = add_smart_lat_long_to_cfg(md=metadata, cfg=cfg)  # noqa: PLW2901
             plot_cfg = self._plot_config(cfg)
@@ -478,18 +464,26 @@ class BinnedPowerCurveMethod:
                 cfg=cfg,
                 plot_cfg=plot_cfg,
                 pre_post_splitter=_BoundedSplitter(cfg=cfg, toggle_df=group_toggle_df),
+                comparison_exclusions={
+                    t.name: left_out[t.name].union(
+                        _neither_timestamps(facts, turbines=[t.name, *(r.name for r in cfg.ref_wtgs)], index=index)
+                    )
+                    for t in cfg.test_wtgs
+                },
             )
-            trdf = run_wind_up_analysis(group_inputs)
-            try:
-                tdf = combine_results(
-                    trdf,
-                    auto_choose_refs=self.auto_choose_refs,
-                    plot_config=plot_cfg if self.save_plots else None,
-                )
-            except (ValueError, KeyError) as error:
-                results.append((trdf, f"{type(error).__name__}: {error}"))
-                continue
-            results.append((trdf, tdf))
+            pairs = run_wind_up_analysis(group_inputs)
+            for report in reports:
+                trdf = _report_pairs(pairs, report=report, both=len(reports) > 1)
+                try:
+                    tdf = combine_results(
+                        trdf,
+                        auto_choose_refs=self.auto_choose_refs,
+                        plot_config=plot_cfg if self.save_plots and report == reports[0] else None,
+                    )
+                except (ValueError, KeyError) as error:
+                    results[report].append((trdf, f"{type(error).__name__}: {error}"))
+                    continue
+                results[report].append((trdf, tdf))
         return results
 
     def _plot_config(self, cfg: WindUpConfig) -> PlotConfig:
@@ -509,6 +503,7 @@ class BinnedPowerCurveMethod:
         plan: AnalysisPlan,
         subjects: Sequence[str],
         use_lt_distribution: bool,
+        report_campaign_uplift: bool = False,
         groups: int = 1,
     ) -> WindUpConfig:
         """Return v0's configuration comparing ``subjects``, which share ``plan``.
@@ -542,8 +537,7 @@ class BinnedPowerCurveMethod:
         else:
             first = plan.changeover[1]
         out_root = Path(self.out_dir) if self.out_dir is not None else Path(tempfile.mkdtemp(prefix="v0_"))
-        suffix = "" if len(analysis.report) == 1 else ("_aep" if use_lt_distribution else "_campaign")
-        folder = out_root / f"{analysis.name}{suffix}"
+        folder = out_root / analysis.name
         if groups > 1:
             folder = folder / "_".join(subjects)
         cfg: dict[str, Any] = {
@@ -557,11 +551,13 @@ class BinnedPowerCurveMethod:
             "upgrade_first_dt_utc_start": first,
             "analysis_last_dt_utc_start": last,
             "use_lt_distribution": use_lt_distribution,
+            "report_campaign_uplift": report_campaign_uplift,
             "asset": Asset(name=self.site_name, wtgs=turbines, masts_and_lidars=_masts_and_lidars(facts)),
             "exclusion_periods_utc": _exclusion_periods(facts),
             "northing_corrections_utc": [
                 (t, pd.Timestamp(when), float(offset)) for t, when, offset in facts.north_offsets
             ],
+            "optimize_northing_corrections": False,
         }
         if toggle:
             cfg["toggle"] = {
@@ -626,18 +622,13 @@ class BinnedPowerCurveMethod:
             raise MethodConfigurationError(msg)
         return prepost
 
-    def _records(self, facts: WindFarmFacts, analysis: AnalysisSpec, *, first: pd.Timestamp) -> pd.DataFrame:
+    def _records(self, facts: WindFarmFacts) -> pd.DataFrame:
         """Return the facts' records in v0's columns, with ``exclude_row`` flagging what v0 must leave out.
 
         The analyst's label columns and the site state column are left out: v0 reads them through
         ``exclude_row`` alone.
         """
-        exclude = _excluded_records(
-            facts,
-            analysis,
-            first=first,
-            analysis_labels=self.analysis_label_stage == "preprocessing",
-        )
+        exclude = _excluded_records(facts)
         dropped = [label.column for label in facts.labels]
         if facts.operating_states.site_state_column is not None:
             dropped.append(facts.operating_states.site_state_column)
@@ -676,6 +667,27 @@ class BinnedPowerCurveMethod:
                 if column not in records:
                     additions[column] = wind[measurement.columns[role]].to_numpy()
         return records.assign(**additions) if additions else records
+
+
+def _report_pairs(pairs: pd.DataFrame, *, report: str, both: bool) -> pd.DataFrame:
+    """Return v0's test-reference results for one report, from a comparison that may hold both.
+
+    A comparison holding both has the campaign results in columns ending :data:`CAMPAIGN_SUFFIX`; the
+    campaign report takes them in place of the long-term ones, without a pair whose campaign uplift or
+    uncertainty is not valid.
+    """
+    if not both:
+        return pairs
+    suffixed = [c for c in pairs.columns if c.endswith(CAMPAIGN_SUFFIX)]
+    if report == AEP:
+        return pairs.drop(columns=suffixed)
+    renamed = {c: c.removesuffix(CAMPAIGN_SUFFIX) for c in suffixed}
+    campaign = pairs.drop(columns=list(renamed.values()), errors="ignore").rename(columns=renamed)
+    if not suffixed:
+        return campaign
+    uplift, sigma = campaign["uplift_frc"], campaign["unc_one_sigma_frc"]
+    valid = np.isfinite(uplift.astype(float)) & np.isfinite(sigma.astype(float)) & (sigma.astype(float) > 0)
+    return campaign[valid].reset_index(drop=True)
 
 
 def _group_total(measured: pd.DataFrame) -> tuple[float, float]:
@@ -884,15 +896,11 @@ def _comparison_exclusions(facts: WindFarmFacts, analysis: AnalysisSpec) -> dict
     return {s: index[left_out & (turbines == s)] for s in facts.subjects_of(analysis)}
 
 
-def _excluded_records(
-    facts: WindFarmFacts, analysis: AnalysisSpec, *, first: pd.Timestamp, analysis_labels: bool
-) -> np.ndarray:
+def _excluded_records(facts: WindFarmFacts) -> np.ndarray:
     """Return a mask over the facts' records of those v0 must leave out.
 
-    A record a label or a data issue withholds from the uplift; one whose site state, or the state
-    an operating condition gives it in its place, is not valid for uplift; with
-    ``analysis_labels``, a subject's record the analysis's labels leave out; and, from the first
-    upgraded timestamp, a record of a turbine in a spell of neither state of a modification.
+    A record a label or a data issue withholds from the uplift, and one whose site state, or the
+    state an operating condition gives it in its place, is not valid for uplift.
     """
     records = facts.records
     index = pd.DatetimeIndex(records.index)
@@ -901,15 +909,17 @@ def _excluded_records(
     for label in facts.labels:
         if UPLIFT in label.withholds:
             exclude |= records[label.column].to_numpy(dtype=bool)
-    exclude |= _state_or_data_issue_excluded(facts, index=index, turbines=turbines)
-    if analysis_labels:
-        exclude |= _left_out_by_analysis(facts, analysis)
-    for other in facts.modifications:
-        for who in facts.turbine_names:
-            for a, b in other.neither_windows(who):
-                if b > first:
-                    exclude |= _in_window(index, max(a, first), b) & (turbines == who)
-    return exclude
+    return exclude | _state_or_data_issue_excluded(facts, index=index, turbines=turbines)
+
+
+def _neither_timestamps(facts: WindFarmFacts, *, turbines: Sequence[str], index: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """Return the timestamps of ``index`` at which one of ``turbines`` is in neither state of a modification."""
+    inside = np.zeros(len(index), dtype=bool)
+    for modification in facts.modifications:
+        for turbine in turbines:
+            for a, b in modification.neither_windows(turbine):
+                inside |= _in_window(index, a, b)
+    return index[inside]
 
 
 def _state_or_data_issue_excluded(facts: WindFarmFacts, *, index: pd.DatetimeIndex, turbines: np.ndarray) -> np.ndarray:
@@ -1059,20 +1069,72 @@ def _fill(row: dict[str, Any], *, report: str, result: pd.Series, pairs: pd.Data
     row["actual_energy"] = _actual_energy(own)
 
 
-def _preprocessing_config(configs: Sequence[WindUpConfig]) -> WindUpConfig:
-    """Return the configuration v0 preprocesses every group with: the first's, over every group's turbines and dates."""
-    if len(configs) == 1:
-        return configs[0]
-    tests = list({t.name: t for c in configs for t in c.test_wtgs}.values())
-    names = {t.name for t in tests}
-    refs = list({t.name: t for c in configs for t in c.ref_wtgs if t.name not in names}.values())
-    return configs[0].model_copy(
+class _Preprocessing:
+    """v0's preprocessing of the facts' whole record, run once on first use and shared by every comparison."""
+
+    def __init__(self, method: BinnedPowerCurveMethod, facts: WindFarmFacts) -> None:
+        self.method = method
+        self.facts = facts
+        self.metadata = _metadata(facts)
+        self._inputs: AssessmentInputs | None = None
+        self._error: Exception | None = None
+
+    def inputs(self, cfg: WindUpConfig) -> AssessmentInputs:
+        """Return v0's preprocessed inputs; ``cfg`` supplies the settings no analysis decides.
+
+        A failure is kept and raised again on each call.
+        """
+        if self._error is not None:
+            raise self._error
+        if self._inputs is None:
+            try:
+                self._inputs = self._preprocess(cfg)
+            except (ValueError, RuntimeError) as error:
+                self._error = error
+                raise
+        return self._inputs
+
+    def _preprocess(self, cfg: WindUpConfig) -> AssessmentInputs:
+        method, facts = self.method, self.facts
+        everyone = _preprocessing_config(cfg, facts=facts, out_dir=method.out_dir)
+        return AssessmentInputs.from_cfg(
+            cfg=everyone,
+            plot_cfg=method._plot_config(everyone),  # noqa: SLF001
+            scada_df=method._records(facts),  # noqa: SLF001
+            metadata_df=self.metadata,
+            reanalysis_datasets=[ReanalysisDataset(id=r.name, data=r.records) for r in facts.reanalysis],
+            cache_dir=method.cache_dir,
+            mast_or_lidar_datasets=[
+                MastOrLiDARDataset(id=m.name, data=m.records) for m in facts.non_turbine_measurements
+            ],
+        )
+
+
+def _preprocessing_config(cfg: WindUpConfig, *, facts: WindFarmFacts, out_dir: Path | None) -> WindUpConfig:
+    """Return the configuration v0 preprocesses with: ``cfg``'s settings over the whole record, with no analysis.
+
+    Every date is the records' first or last timestamp and no turbine is a test or a reference.
+    """
+    index = pd.DatetimeIndex(facts.records.index)
+    first, last = index.min(), index.max()
+    folder = (cfg.out_dir if out_dir is None else Path(out_dir)) / PREPROCESSING_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    return cfg.model_copy(
         update={
-            "test_wtgs": tests,
-            "ref_wtgs": refs,
-            "lt_first_dt_utc_start": min(c.lt_first_dt_utc_start for c in configs),
-            "detrend_first_dt_utc_start": min(c.detrend_first_dt_utc_start for c in configs),
-            "analysis_first_dt_utc_start": min(c.analysis_first_dt_utc_start for c in configs),
-            "analysis_last_dt_utc_start": max(c.analysis_last_dt_utc_start for c in configs),
+            "assessment_name": PREPROCESSING_DIR,
+            "out_dir": folder,
+            "test_wtgs": [],
+            "ref_wtgs": [],
+            "non_wtg_ref_names": [],
+            "toggle": None,
+            "prepost": None,
+            "use_lt_distribution": False,
+            "upgrade_first_dt_utc_start": last,
+            "lt_first_dt_utc_start": first,
+            "lt_last_dt_utc_start": last,
+            "detrend_first_dt_utc_start": first,
+            "detrend_last_dt_utc_start": last,
+            "analysis_first_dt_utc_start": first,
+            "analysis_last_dt_utc_start": last,
         }
     )

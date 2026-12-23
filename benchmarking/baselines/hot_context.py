@@ -83,7 +83,6 @@ HOT_V0_OPTIONS: dict = {
     "years_for_detrend": 1,
     "ws_bin_width": 1.0,
     "reanalysis_method": "node_with_best_ws_corr",
-    "optimize_northing_corrections": False,
     "filter_all_test_wtgs_together": False,
     "require_ref_wake_free": False,
     "toggle": {

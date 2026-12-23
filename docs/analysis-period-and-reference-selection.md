@@ -162,8 +162,9 @@ leaves the subject unplanned.
 A toggle subject's span is its toggle phase inside `period`; nothing is searched. The plan's
 changeover is the start of toggling, of no length, and the off and on records inside the span are what the
 method compares. A switch of another modification inside the toggle phase cuts the span to the
-longest stretch between switches, with a medium warning. Every eligible candidate is a power
-reference: there is no cut to `k` and no pool rule, and a turbine with placebo toggles is eligible.
+longest stretch between switches, with a medium warning. The power references are chosen
+as for prepost, the best-ranked `k` eligible candidates with the pool rule reported; a turbine with
+placebo toggles is eligible.
 
 ## Settings
 

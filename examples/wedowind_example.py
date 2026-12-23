@@ -395,7 +395,6 @@ def main_wedowind_analysis(
                 "post_first_dt_utc_start": post_first,
                 "post_last_dt_utc_start": post_last,
             },
-            "optimize_northing_corrections": False,
             "clip_rated_power_pp": analysis_conf.clip_rated_power_pp,
             "use_rated_invalid_bins": analysis_conf.use_rated_invalid_bins,
             "bootstrap_runs_override": bootstrap_runs_override,

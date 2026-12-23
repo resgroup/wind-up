@@ -167,3 +167,14 @@ def test_a_noise_setpoint_shrinks_the_power_change() -> None:
     free = apply_upgrades(_limited_rows([2300.0, 2300.0]), upgrade, cp=CpCore())[HOT_COLUMNS.active_power]
     noise = apply_upgrades(_limited_rows([1993.0, 1993.0]), upgrade, cp=CpCore())[HOT_COLUMNS.active_power]
     assert (noise - 1700.0).iloc[1] < 0.5 * (free - 1700.0).iloc[1]
+
+
+def test_the_power_minimum_and_rpm_follow_the_power_and_a_missing_wind_speed_keeps_it() -> None:
+    rows = _rows([1000.0, 1000.0], ws=[8.0, np.nan]).assign(**{HOT_COLUMNS.active_power_min: [800.0, 800.0]})
+    upgrade = WindSpeedCpChange(ws_points=(4.0, 12.0), deltas=(0.1, 0.1))
+    out = apply_upgrades(rows, [upgrade], cp=CpCore(rated_power_kw=2050.0), columns=HOT_COLUMNS)
+    power = out[HOT_COLUMNS.active_power].to_numpy()
+    assert power[0] > 1000.0
+    assert power[1] == 1000.0
+    np.testing.assert_allclose(out[HOT_COLUMNS.active_power_min].to_numpy(), 800.0 * power / 1000.0)
+    assert out[HOT_COLUMNS.gen_rpm].iloc[0] > 1400.0

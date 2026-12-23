@@ -216,7 +216,7 @@ def test_a_subject_that_cannot_be_measured_is_a_row_of_nan_and_a_warning() -> No
     r1 = scada[scada[_TURBINE_COL] == "R1"]
     extra = pd.concat([r1.assign(**{_TURBINE_COL: f"R{i}"}) for i in range(3, 10)])
     facts = _facts(pd.concat([scada, extra]).sort_index(kind="stable"))
-    wide = PlanSettings(max_reference_distance_d=100.0)
+    wide = PlanSettings(max_reference_distance_d=100.0, k=9)
     (out,) = _new(facts, AnalysisSpec(name="x", changes="control", plan_settings=wide))
     assert math.isnan(out.campaign_uplift)
     assert out.per_turbine["turbine"].tolist() == ["T1"]

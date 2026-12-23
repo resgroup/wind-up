@@ -267,6 +267,11 @@ class WindUpConfig(BaseModel):
     use_lt_distribution: bool = Field(
         description="If True the long term distribution is calculated and used for uplift calculation", default=True
     )
+    report_campaign_uplift: bool = Field(
+        description="If True, and the long term distribution is used, each test-reference result also holds the "
+        "uplift weighted by the post period's own distribution, in columns ending _campaign",
+        default=False,
+    )
     use_test_wtg_lt_distribution: bool = Field(
         description="If True the test turbine's data is used for the long term distribution, "
         "otherwise the whole wind farm is used",

@@ -22,6 +22,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# The key, within the results of an analysis, of the results weighted by the post period's hours, and the suffix
+# those results take beside the long term ones in the results of a test-reference pair.
+CAMPAIGN_RESULTS = "campaign_results"
+CAMPAIGN_SUFFIX = "_campaign"
+
+
 @functools.lru_cache(maxsize=16)
 def _bins_dtype(bin_edges: tuple[float, ...]) -> pd.CategoricalDtype:
     return pd.cut(np.array(bin_edges), bins=np.array(bin_edges), retbins=False).dtype
@@ -407,77 +413,20 @@ def _check_plot_cfg_needs_uplift_cols(*, plot_cfg: PlotConfig | None, add_uplift
         raise ValueError(msg)
 
 
-def _pre_post_pp_analysis(
+def _weigh_pp(
+    pp_df: pd.DataFrame,
     *,
-    cfg: WindUpConfig,
-    test_wtg: Turbine,
-    ref_name: str,
     lt_df: pd.DataFrame | None,
-    pre_df: pd.DataFrame,
-    post_df: pd.DataFrame,
+    cfg: WindUpConfig,
     ws_col: str,
-    pw_col: str,
-    wd_col: str,
-    plot_cfg: PlotConfig | None,
-    confidence_level: float = 0.9,
-    test_df: pd.DataFrame | None = None,
-    reverse: bool = False,
-    site_mean_pc_df: pd.DataFrame | None = None,
-    site_mean_pc_per_ttype: dict[str, pd.DataFrame] | None = None,
-    add_uplift_cols: bool = True,
+    rated_power: float,
+    confidence_level: float,
+    add_uplift_cols: bool,
 ) -> tuple[dict, pd.DataFrame]:
-    """Calculate the pre-post power curve uplift of the test turbine.
+    """Weight the binned pre and post power curves into an uplift.
 
-    Set `add_uplift_cols` False to leave the uplift and relative Cp columns out of the returned frame, e.g. when only
-    the results dictionary is used; `plot_cfg` must then be None.
+    The bins are weighted by the long term hours of `lt_df`, or by the post period's own hours when it is None.
     """
-    _check_plot_cfg_needs_uplift_cols(plot_cfg=plot_cfg, add_uplift_cols=add_uplift_cols)
-    wtg_for_turbine_type = test_wtg
-    test_name = test_wtg.name
-    if reverse:
-        with contextlib.suppress(StopIteration):
-            wtg_for_turbine_type = next(x for x in cfg.asset.wtgs if x.name == ref_name)
-        test_name, ref_name = ref_name, test_name
-        pre_df, post_df = post_df, pre_df
-        ws_col = ws_col.replace("ref", "test")
-        pw_col = pw_col.replace("test", "ref")
-    cutout_ws = wtg_for_turbine_type.turbine_type.cutout_ws_mps
-    rated_power = wtg_for_turbine_type.turbine_type.rated_power_kw
-    site_mean_pc_df = _select_site_mean_pc(
-        wtg=wtg_for_turbine_type, site_mean_pc_df=site_mean_pc_df, site_mean_pc_per_ttype=site_mean_pc_per_ttype
-    )
-
-    ws_bin_edges = np.arange(0, cutout_ws + cfg.ws_bin_width, cfg.ws_bin_width)
-
-    pre_pp_df = _pp_raw_df(
-        pre_df, "pre", ws_col=ws_col, ws_bin_edges=ws_bin_edges, pw_col=pw_col, timebase_s=cfg.timebase_s
-    )
-    post_pp_df = _pp_raw_df(
-        post_df, "post", ws_col=ws_col, ws_bin_edges=ws_bin_edges, pw_col=pw_col, timebase_s=cfg.timebase_s
-    )
-
-    pre_pp_df = _cook_pp(
-        pp_df=pre_pp_df,
-        pre_or_post="pre",
-        ws_bin_width=cfg.ws_bin_width,
-        rated_power=rated_power,
-        clip_to_rated=cfg.clip_rated_power_pp,
-        site_mean_pc_df=site_mean_pc_df,
-    )
-    post_pp_df = _cook_pp(
-        pp_df=post_pp_df,
-        pre_or_post="post",
-        ws_bin_width=cfg.ws_bin_width,
-        rated_power=rated_power,
-        clip_to_rated=cfg.clip_rated_power_pp,
-        site_mean_pc_df=site_mean_pc_df,
-    )
-    pp_df = pre_pp_df.merge(
-        post_pp_df[[x for x in post_pp_df.columns if x not in pre_pp_df.columns]],
-        on=pre_pp_df.index.name,
-        how="inner",
-    )
-    pp_df["is_invalid_bin"] = (~pp_df["pre_valid"]) | (~pp_df["post_valid"])
     if lt_df is not None:
         pp_df = pp_df.merge(lt_df[["hours_per_year", "bin_mid"]], on="bin_mid", how="left")
         pp_df = pp_df.set_index("bin_mid", drop=False)
@@ -562,6 +511,105 @@ def _pre_post_pp_analysis(
         "pp_invalid_bin_count": pp_df["is_invalid_bin"].sum(),
     }
 
+    return pp_results, pp_df
+
+
+def _pre_post_pp_analysis(
+    *,
+    cfg: WindUpConfig,
+    test_wtg: Turbine,
+    ref_name: str,
+    lt_df: pd.DataFrame | None,
+    pre_df: pd.DataFrame,
+    post_df: pd.DataFrame,
+    ws_col: str,
+    pw_col: str,
+    wd_col: str,
+    plot_cfg: PlotConfig | None,
+    confidence_level: float = 0.9,
+    test_df: pd.DataFrame | None = None,
+    reverse: bool = False,
+    site_mean_pc_df: pd.DataFrame | None = None,
+    site_mean_pc_per_ttype: dict[str, pd.DataFrame] | None = None,
+    add_uplift_cols: bool = True,
+    with_campaign: bool = False,
+) -> tuple[dict, pd.DataFrame]:
+    """Calculate the pre-post power curve uplift of the test turbine.
+
+    Set `add_uplift_cols` False to leave the uplift and relative Cp columns out of the returned frame, e.g. when only
+    the results dictionary is used; `plot_cfg` must then be None.
+
+    With `with_campaign` and a long term distribution, the results also hold, under `CAMPAIGN_RESULTS`, the results
+    of the same binned power curves weighted by the post period's hours.
+    """
+    _check_plot_cfg_needs_uplift_cols(plot_cfg=plot_cfg, add_uplift_cols=add_uplift_cols)
+    wtg_for_turbine_type = test_wtg
+    test_name = test_wtg.name
+    if reverse:
+        with contextlib.suppress(StopIteration):
+            wtg_for_turbine_type = next(x for x in cfg.asset.wtgs if x.name == ref_name)
+        test_name, ref_name = ref_name, test_name
+        pre_df, post_df = post_df, pre_df
+        ws_col = ws_col.replace("ref", "test")
+        pw_col = pw_col.replace("test", "ref")
+    cutout_ws = wtg_for_turbine_type.turbine_type.cutout_ws_mps
+    rated_power = wtg_for_turbine_type.turbine_type.rated_power_kw
+    site_mean_pc_df = _select_site_mean_pc(
+        wtg=wtg_for_turbine_type, site_mean_pc_df=site_mean_pc_df, site_mean_pc_per_ttype=site_mean_pc_per_ttype
+    )
+
+    ws_bin_edges = np.arange(0, cutout_ws + cfg.ws_bin_width, cfg.ws_bin_width)
+
+    pre_pp_df = _pp_raw_df(
+        pre_df, "pre", ws_col=ws_col, ws_bin_edges=ws_bin_edges, pw_col=pw_col, timebase_s=cfg.timebase_s
+    )
+    post_pp_df = _pp_raw_df(
+        post_df, "post", ws_col=ws_col, ws_bin_edges=ws_bin_edges, pw_col=pw_col, timebase_s=cfg.timebase_s
+    )
+
+    pre_pp_df = _cook_pp(
+        pp_df=pre_pp_df,
+        pre_or_post="pre",
+        ws_bin_width=cfg.ws_bin_width,
+        rated_power=rated_power,
+        clip_to_rated=cfg.clip_rated_power_pp,
+        site_mean_pc_df=site_mean_pc_df,
+    )
+    post_pp_df = _cook_pp(
+        pp_df=post_pp_df,
+        pre_or_post="post",
+        ws_bin_width=cfg.ws_bin_width,
+        rated_power=rated_power,
+        clip_to_rated=cfg.clip_rated_power_pp,
+        site_mean_pc_df=site_mean_pc_df,
+    )
+    pp_df = pre_pp_df.merge(
+        post_pp_df[[x for x in post_pp_df.columns if x not in pre_pp_df.columns]],
+        on=pre_pp_df.index.name,
+        how="inner",
+    )
+    pp_df["is_invalid_bin"] = (~pp_df["pre_valid"]) | (~pp_df["post_valid"])
+    unweighted_pp_df = pp_df.copy() if with_campaign and lt_df is not None else None
+    pp_results, pp_df = _weigh_pp(
+        pp_df,
+        lt_df=lt_df,
+        cfg=cfg,
+        ws_col=ws_col,
+        rated_power=rated_power,
+        confidence_level=confidence_level,
+        add_uplift_cols=add_uplift_cols,
+    )
+    if unweighted_pp_df is not None:
+        pp_results[CAMPAIGN_RESULTS], _ = _weigh_pp(
+            unweighted_pp_df,
+            lt_df=None,
+            cfg=cfg,
+            ws_col=ws_col,
+            rated_power=rated_power,
+            confidence_level=confidence_level,
+            add_uplift_cols=False,
+        )
+
     if plot_cfg is not None:
         plot_pre_post_pp_analysis(
             test_name=test_name,
@@ -607,7 +655,9 @@ def _calc_power_only_and_reversed_uplifts(
     confidence_level: float = 0.9,
     site_mean_pc_df: pd.DataFrame | None = None,
     site_mean_pc_per_ttype: dict[str, pd.DataFrame] | None = None,
-) -> tuple[float, float]:
+    with_campaign: bool = False,
+) -> tuple[dict, dict]:
+    """Return the results of the power only analysis and of its reversal."""
     # calculate power only forward result
     pre_power_only = pre_df.copy()
     pre_power_only["ref_ws_power_only_detrended"] = (
@@ -632,6 +682,7 @@ def _calc_power_only_and_reversed_uplifts(
         site_mean_pc_df=site_mean_pc_df,
         site_mean_pc_per_ttype=site_mean_pc_per_ttype,
         add_uplift_cols=False,
+        with_campaign=with_campaign,
     )
 
     # need to predict the reference wind speed using the test wind speed for reverse analysis
@@ -657,11 +708,36 @@ def _calc_power_only_and_reversed_uplifts(
         site_mean_pc_df=site_mean_pc_df,
         site_mean_pc_per_ttype=site_mean_pc_per_ttype,
         add_uplift_cols=False,
+        with_campaign=with_campaign,
     )
+    return power_only_results, reversed_results
 
-    poweronly_uplift_frc = power_only_results["uplift_frc"]
-    reversed_uplift_frc = reversed_results["uplift_frc"]
-    return poweronly_uplift_frc, reversed_uplift_frc
+
+def _add_reversal(pp_results: dict, *, power_only_results: dict | None, reversed_results: dict | None) -> None:
+    """Adjust the uplift of `pp_results` by half the reversal error, which also bounds its uncertainty from below.
+
+    Without power only and reversed results, as for a turbine compared with itself, the reversal error is zero.
+    """
+    if power_only_results is None or reversed_results is None:
+        poweronly_uplift_frc = np.nan
+        reversed_uplift_frc = np.nan
+        reversal_error = 0.0
+    else:
+        poweronly_uplift_frc = power_only_results["uplift_frc"]
+        reversed_uplift_frc = reversed_results["uplift_frc"]
+        reversal_error = reversed_uplift_frc - poweronly_uplift_frc
+    pp_results["uplift_noadj_frc"] = pp_results["uplift_frc"]
+    pp_results["unc_one_sigma_noadj_frc"] = pp_results["unc_one_sigma_frc"]
+
+    pp_results["poweronly_uplift_frc"] = poweronly_uplift_frc
+    pp_results["reversed_uplift_frc"] = reversed_uplift_frc
+    pp_results["reversal_error"] = reversal_error
+    pp_results["uplift_frc"] = pp_results["uplift_noadj_frc"] + reversal_error / 2
+    pp_results["unc_one_sigma_lowerbound_frc"] = abs(reversal_error) / 2
+    pp_results["unc_one_sigma_frc"] = max(
+        pp_results["unc_one_sigma_noadj_frc"],
+        pp_results["unc_one_sigma_lowerbound_frc"],
+    )
 
 
 def _pre_post_pp_analysis_with_reversal(
@@ -681,6 +757,7 @@ def _pre_post_pp_analysis_with_reversal(
     site_mean_pc_df: pd.DataFrame | None = None,
     site_mean_pc_per_ttype: dict[str, pd.DataFrame] | None = None,
     add_uplift_cols: bool = True,
+    with_campaign: bool = False,
 ) -> tuple[dict, pd.DataFrame]:
     pp_results, pp_df = _pre_post_pp_analysis(
         cfg=cfg,
@@ -698,14 +775,14 @@ def _pre_post_pp_analysis_with_reversal(
         site_mean_pc_df=site_mean_pc_df,
         site_mean_pc_per_ttype=site_mean_pc_per_ttype,
         add_uplift_cols=add_uplift_cols,
+        with_campaign=with_campaign,
     )
 
     if test_wtg.name == ref_name:
-        poweronly_uplift_frc = np.nan
-        reversed_uplift_frc = np.nan
-        reversal_error = 0.0
+        power_only_results = None
+        reversed_results = None
     else:
-        poweronly_uplift_frc, reversed_uplift_frc = _calc_power_only_and_reversed_uplifts(
+        power_only_results, reversed_results = _calc_power_only_and_reversed_uplifts(
             cfg=cfg,
             test_wtg=test_wtg,
             ref_name=ref_name,
@@ -717,29 +794,24 @@ def _pre_post_pp_analysis_with_reversal(
             confidence_level=confidence_level,
             site_mean_pc_df=site_mean_pc_df,
             site_mean_pc_per_ttype=site_mean_pc_per_ttype,
+            with_campaign=with_campaign,
         )
-        reversal_error = reversed_uplift_frc - poweronly_uplift_frc
+    uplift_before_adjustments = pp_results["uplift_frc"]
+    _add_reversal(pp_results, power_only_results=power_only_results, reversed_results=reversed_results)
+    if CAMPAIGN_RESULTS in pp_results:
+        _add_reversal(
+            pp_results[CAMPAIGN_RESULTS],
+            power_only_results=None if power_only_results is None else power_only_results[CAMPAIGN_RESULTS],
+            reversed_results=None if reversed_results is None else reversed_results[CAMPAIGN_RESULTS],
+        )
     if plot_cfg is not None:
         logger.info(f"\nresults for test={test_wtg.name} ref={ref_name}:\n")
         logger.info(f"hours pre = {pp_results['pp_valid_hours_pre']:.1f}")
         logger.info(f"hours post = {pp_results['pp_valid_hours_post']:.1f}")
-        logger.info(f"\nuplift estimate before adjustments = {100 * pp_results['uplift_frc']:.1f} %")
+        logger.info(f"\nuplift estimate before adjustments = {100 * uplift_before_adjustments:.1f} %")
 
-        logger.info(f"\npower only uplift estimate = {100 * poweronly_uplift_frc:.1f} %")
-        logger.info(f"reversed (power only) uplift estimate = {100 * reversed_uplift_frc:.1f} %\n")
-
-    pp_results["uplift_noadj_frc"] = pp_results["uplift_frc"]
-    pp_results["unc_one_sigma_noadj_frc"] = pp_results["unc_one_sigma_frc"]
-
-    pp_results["poweronly_uplift_frc"] = poweronly_uplift_frc
-    pp_results["reversed_uplift_frc"] = reversed_uplift_frc
-    pp_results["reversal_error"] = reversal_error
-    pp_results["uplift_frc"] = pp_results["uplift_noadj_frc"] + reversal_error / 2
-    pp_results["unc_one_sigma_lowerbound_frc"] = abs(reversal_error) / 2
-    pp_results["unc_one_sigma_frc"] = max(
-        pp_results["unc_one_sigma_noadj_frc"],
-        pp_results["unc_one_sigma_lowerbound_frc"],
-    )
+        logger.info(f"\npower only uplift estimate = {100 * pp_results['poweronly_uplift_frc']:.1f} %")
+        logger.info(f"reversed (power only) uplift estimate = {100 * pp_results['reversed_uplift_frc']:.1f} %\n")
 
     return pp_results, pp_df
 
@@ -803,6 +875,35 @@ def _block_bootstrap_sample(
     return pre_sample.reset_index(drop=True), post_sample.reset_index(drop=True)
 
 
+def _bootstrap_summary(
+    bootstrapped_uplifts: np.ndarray, *, confidence_level: float
+) -> tuple[float, float, float, float]:
+    """Return the median, the lower and upper percentiles and the one sigma uncertainty of the bootstrapped uplifts.
+
+    All are NaN when half or more of the samples have no uplift.
+    """
+    if np.isnan(bootstrapped_uplifts).sum() < 0.5 * len(bootstrapped_uplifts):
+        median = float(np.nanmedian(bootstrapped_uplifts))
+        lower = float(np.nanpercentile(bootstrapped_uplifts, 100 * (1 - confidence_level) / 2))
+        upper = float(np.nanpercentile(bootstrapped_uplifts, 100 * (1 - (1 - confidence_level) / 2)))
+        unc_one_sigma = (upper - lower) / 2 / norm.ppf((1 + confidence_level) / 2)
+        return median, lower, upper, unc_one_sigma
+    return np.nan, np.nan, np.nan, np.nan
+
+
+def _add_bootstrap(pp_results: dict, *, unc_one_sigma: float, confidence_level: float) -> None:
+    """Add the bootstrap uncertainty to `pp_results`, and the confidence interval of the uplift it gives."""
+    pp_results["unc_one_sigma_bootstrap_frc"] = unc_one_sigma
+    pp_results["unc_one_sigma_frc"] = max(
+        pp_results["unc_one_sigma_frc"],
+        pp_results["unc_one_sigma_bootstrap_frc"],
+    )
+    p_low_pct, p_high_pct = percentile_labels(confidence_level)
+    half_width = pp_results["unc_one_sigma_frc"] * norm.ppf((1 + confidence_level) / 2)
+    pp_results[f"uplift_p{p_low_pct}_frc"] = pp_results["uplift_frc"] + half_width
+    pp_results[f"uplift_p{p_high_pct}_frc"] = pp_results["uplift_frc"] - half_width
+
+
 def pre_post_pp_analysis_with_reversal_and_bootstrapping(
     *,
     cfg: WindUpConfig,
@@ -842,6 +943,7 @@ def pre_post_pp_analysis_with_reversal_and_bootstrapping(
     :return: tuple of results dictionary and DataFrame
     """
     validate_confidence_level(confidence_level)
+    with_campaign = cfg.report_campaign_uplift and lt_df is not None
     pp_results, pp_df = _pre_post_pp_analysis_with_reversal(
         cfg=cfg,
         test_wtg=test_wtg,
@@ -857,6 +959,7 @@ def pre_post_pp_analysis_with_reversal_and_bootstrapping(
         test_df=test_df,
         site_mean_pc_df=site_mean_pc_df,
         site_mean_pc_per_ttype=site_mean_pc_per_ttype,
+        with_campaign=with_campaign,
     )
 
     bootstrap_cols = _bootstrap_columns(test_name=test_wtg.name, ref_name=ref_name, ws_col=ws_col, pw_col=pw_col)
@@ -872,6 +975,7 @@ def pre_post_pp_analysis_with_reversal_and_bootstrapping(
         logger.info(f"Running block bootstrapping uncertainty analysis n_samples = {n_samples}")
     bootstrapped_uplifts = np.empty(n_samples)
     bootstrapped_uplifts[:] = np.nan
+    bootstrapped_campaign_uplifts = bootstrapped_uplifts.copy()
     rng = np.random.default_rng(seed=random_seed)
     for n in tqdm(range(n_samples)):
         pre_df_, post_df_ = _block_bootstrap_sample(pre_df_dropna, post_df_dropna, rng=rng)
@@ -892,22 +996,17 @@ def pre_post_pp_analysis_with_reversal_and_bootstrapping(
                 site_mean_pc_df=site_mean_pc_df,
                 site_mean_pc_per_ttype=site_mean_pc_per_ttype,
                 add_uplift_cols=False,
+                with_campaign=with_campaign,
             )
             bootstrapped_uplifts[n] = sample_results["uplift_frc"]
+            if with_campaign:
+                bootstrapped_campaign_uplifts[n] = sample_results[CAMPAIGN_RESULTS]["uplift_frc"]
         except RuntimeError:
             result_manager.warning(f"RuntimeError on sample {n}")
             bootstrapped_uplifts[n] = np.nan
+            bootstrapped_campaign_uplifts[n] = np.nan
 
-    if np.isnan(bootstrapped_uplifts).sum() < 0.5 * len(bootstrapped_uplifts):
-        median = float(np.nanmedian(bootstrapped_uplifts))
-        lower = float(np.nanpercentile(bootstrapped_uplifts, 100 * (1 - confidence_level) / 2))
-        upper = float(np.nanpercentile(bootstrapped_uplifts, 100 * (1 - (1 - confidence_level) / 2)))
-        unc_one_sigma = (upper - lower) / 2 / norm.ppf((1 + confidence_level) / 2)
-    else:
-        median = np.nan
-        lower = np.nan
-        upper = np.nan
-        unc_one_sigma = np.nan
+    median, lower, upper, unc_one_sigma = _bootstrap_summary(bootstrapped_uplifts, confidence_level=confidence_level)
 
     if plot_cfg is not None:
         msg = (
@@ -919,19 +1018,20 @@ def pre_post_pp_analysis_with_reversal_and_bootstrapping(
         )
         logger.info(msg)
 
-    pp_results["unc_one_sigma_bootstrap_frc"] = unc_one_sigma
-    pp_results["unc_one_sigma_frc"] = max(
-        pp_results["unc_one_sigma_frc"],
-        pp_results["unc_one_sigma_bootstrap_frc"],
-    )
-
     p_low_pct, p_high_pct = percentile_labels(confidence_level)
     upper_key = f"uplift_p{p_low_pct}_frc"
     lower_key = f"uplift_p{p_high_pct}_frc"
-    half_width = pp_results["unc_one_sigma_frc"] * norm.ppf((1 + confidence_level) / 2)
-
-    pp_results[upper_key] = pp_results["uplift_frc"] + half_width
-    pp_results[lower_key] = pp_results["uplift_frc"] - half_width
+    _add_bootstrap(pp_results, unc_one_sigma=unc_one_sigma, confidence_level=confidence_level)
+    if with_campaign:
+        campaign_results = pp_results.pop(CAMPAIGN_RESULTS)
+        _add_bootstrap(
+            campaign_results,
+            unc_one_sigma=_bootstrap_summary(bootstrapped_campaign_uplifts, confidence_level=confidence_level)[3],
+            confidence_level=confidence_level,
+        )
+        pp_results |= {
+            f"{key}{CAMPAIGN_SUFFIX}": value for key, value in campaign_results.items() if key != "time_calculated"
+        }
     if plot_cfg is not None:
         logger.info(f"\ncat A 1 sigma unc = {100 * pp_results['unc_one_sigma_noadj_frc']:.1f} %")
         if pp_results["unc_one_sigma_lowerbound_frc"] > 0.05 / 100:

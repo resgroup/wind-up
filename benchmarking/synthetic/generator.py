@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
+import pandas as pd
 
 from benchmarking.synthetic.cp_core import HOT_CP_MODEL, CpCore, CpParams
 from benchmarking.synthetic.faults import apply_faults
@@ -24,7 +25,7 @@ from benchmarking.synthetic.upgrades import apply_upgrades, power_limit
 from wind_up.toggle import ToggleSchedule, treated_mask_in_mode
 
 if TYPE_CHECKING:
-    import pandas as pd
+    import numpy.typing as npt
 
     from wind_up.schema import ColumnSchema
 
@@ -127,13 +128,25 @@ def _check_faults_spare_the_test_turbines(faults: list, *, test_wtgs: list[str])
         raise ValueError(msg)
 
 
+def _treated(
+    index: pd.Index, *, mode: Literal["prepost", "toggle"], upgrade_timing: pd.Timestamp | ToggleSchedule | pd.DataFrame
+) -> npt.NDArray[np.bool_]:
+    """Return which records of ``index`` are upgraded."""
+    if isinstance(upgrade_timing, pd.DataFrame):
+        if mode != "toggle":
+            msg = "a toggle frame is toggle only"
+            raise TypeError(msg)
+        return upgrade_timing["toggle_on"].reindex(index, fill_value=False).to_numpy(dtype=bool)
+    return treated_mask_in_mode(pd.DatetimeIndex(index), mode=mode, upgrade_timing=upgrade_timing)
+
+
 def generate_dataset(
     *,
     scada_df: pd.DataFrame,
     test_wtgs: list[str],
     upgrades: list,
     mode: Literal["prepost", "toggle"],
-    upgrade_timing: pd.Timestamp | ToggleSchedule | Mapping[str, pd.Timestamp],
+    upgrade_timing: pd.Timestamp | ToggleSchedule | pd.DataFrame | Mapping[str, pd.Timestamp],
     faults: list | None = None,
     cp_params: CpParams = HOT_CP_MODEL,
     rated_power_kw: float = 2300.0,
@@ -146,8 +159,9 @@ def generate_dataset(
     :param test_wtgs: turbine name(s) to upgrade
     :param upgrades: upgrade callables applied to each test turbine's treated rows
     :param mode: ``"prepost"`` (changeover date) or ``"toggle"``
-    :param upgrade_timing: changeover timestamp (prepost), toggle schedule, or a changeover per
-        test turbine (prepost)
+    :param upgrade_timing: changeover timestamp (prepost), toggle schedule, toggle frame with a boolean
+        ``toggle_on`` on a time index (toggle; a record it does not hold is not upgraded), or a
+        changeover per test turbine (prepost)
     :param faults: undeclared corruptions injected after the upgrades, into the synthetic frame
         only, leaving the ground truth derived against ``original_df`` unaffected. Most change a
         reading rather than power; one that changes power may only target a reference, which is
@@ -162,6 +176,8 @@ def generate_dataset(
     original_df = scada_df.copy()
     synthetic_df = scada_df.copy()
     modified_columns = [columns.active_power, columns.gen_rpm, columns.wind_speed]
+    if columns.active_power_min is not None and columns.active_power_min in scada_df.columns:
+        modified_columns.append(columns.active_power_min)
     if columns.nacelle_position is not None and columns.nacelle_position in scada_df.columns:
         # Wake steering also steers the nacelle; other upgrades leave it unchanged (a no-op write-back).
         modified_columns.append(columns.nacelle_position)
@@ -184,7 +200,7 @@ def generate_dataset(
     for wtg in test_wtgs:
         timing = upgrade_timing[wtg] if isinstance(upgrade_timing, Mapping) else upgrade_timing
         is_test = (synthetic_df[columns.turbine] == wtg).to_numpy()
-        mask = is_test & treated_mask_in_mode(synthetic_df.index, mode=mode, upgrade_timing=timing)
+        mask = is_test & _treated(synthetic_df.index, mode=mode, upgrade_timing=timing)
         if not mask.any():
             continue
         cp = CpCore(rated_power_kw=rated_power_kw, cp_params=cp_params)
@@ -211,6 +227,8 @@ def generate_dataset(
         "upgrade_timing": (
             {w: str(t) for w, t in upgrade_timing.items()}
             if isinstance(upgrade_timing, Mapping)
+            else "toggle frame"
+            if isinstance(upgrade_timing, pd.DataFrame)
             else str(upgrade_timing)
         ),
         "upgrades": [u.description for u in upgrades],
