@@ -108,3 +108,28 @@ def test_a_method_record_says_whether_there_is_a_result() -> None:
     empty = method_record(AnalysisOutput(analysis=analysis, per_turbine=per_turbine))
     assert empty["status"] == "no result"
     assert empty["per_turbine"] == [{"turbine": "T1", "campaign_uplift": None}]
+
+
+def test_subjects_measured_one_by_one_are_combined_by_energy() -> None:
+    analysis = AnalysisSpec(name="a", changes="upgrade")
+    per_turbine = pd.DataFrame(
+        {
+            "turbine": ["T1", "T2", "T3"],
+            "campaign_uplift": [0.02, 0.04, 0.5],
+            "campaign_sigma": [0.01, 0.02, 0.1],
+            "placebo": [False, False, True],
+        }
+    )
+    energy = {"T1": 300.0, "T2": 100.0}
+    record = method_record(AnalysisOutput(analysis=analysis, per_turbine=per_turbine), energy=energy)
+    assert (record["status"], record["campaign_from"]) == ("ok", "per_turbine")
+    assert record["campaign_uplift"] == pytest.approx(0.025)
+    assert record["campaign_sigma"] == pytest.approx((0.0075**2 + 0.005**2) ** 0.5)
+    missing = per_turbine.assign(campaign_uplift=[0.02, np.nan, 0.5])
+    assert method_record(AnalysisOutput(analysis=analysis, per_turbine=missing), energy=energy)["status"] == "no result"
+    given = AnalysisOutput(analysis=analysis, per_turbine=per_turbine, campaign_uplift=0.03)
+    assert method_record(given, energy=energy)["campaign_from"] == "method"
+
+
+def test_the_trial_turbines_energy_with_the_upgrade_on_is_recorded() -> None:
+    assert _truths(None)["trial_on_energy"] == {"T01": pytest.approx(144 * 1000.0 + 144 * 2300.0)}

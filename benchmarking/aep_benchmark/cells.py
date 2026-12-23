@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from itertools import zip_longest
 from typing import Any, Literal
 
 from benchmarking.campaigns.rollout import aeroup_upgrade
@@ -104,26 +105,38 @@ class Cell:
 
 
 def benchmark_cells(settings: Settings) -> list[Cell]:
-    """Return every cell of ``settings``, draw by draw so a partial study covers every site.
+    """Return every cell of ``settings``, draw by draw, the sites of a draw taking turns.
 
     Per draw and mode: the main upgrade at every length of the length arm, and every other upgrade
-    variant at the mode's main length.
+    variant at the mode's main length. A partial study covers every site, and cells run together are
+    of different sites.
     """
-    cells = []
+    cells: list[Cell] = []
     for seed_index in range(max(settings.draws.values(), default=0)):
-        for site in (s for s in SITE_KEYS if settings.draws.get(s, 0) > seed_index):
-            for mode in settings.modes:
-                main = MAIN_MONTHS[mode]
-                lengths = sorted({main, *settings.length_months.get(mode, ())})
-                cells += [
-                    Cell(site, seed_index, mode, MAIN_UPGRADE, months, "main" if months == main else "length")
-                    for months in lengths
-                ]
-                cells += [
-                    Cell(site, seed_index, mode, upgrade, main, "upgrade")
-                    for upgrade in settings.upgrades
-                    if upgrade != MAIN_UPGRADE
-                ]
+        per_site = [
+            _draw_cells(site, seed_index, settings=settings)
+            for site in SITE_KEYS
+            if settings.draws.get(site, 0) > seed_index
+        ]
+        for together in zip_longest(*per_site):
+            cells += [cell for cell in together if cell is not None]
+    return cells
+
+
+def _draw_cells(site: str, seed_index: int, *, settings: Settings) -> list[Cell]:
+    cells = []
+    for mode in settings.modes:
+        main = MAIN_MONTHS[mode]
+        lengths = sorted({main, *settings.length_months.get(mode, ())})
+        cells += [
+            Cell(site, seed_index, mode, MAIN_UPGRADE, months, "main" if months == main else "length")
+            for months in lengths
+        ]
+        cells += [
+            Cell(site, seed_index, mode, upgrade, main, "upgrade")
+            for upgrade in settings.upgrades
+            if upgrade != MAIN_UPGRADE
+        ]
     return cells
 
 

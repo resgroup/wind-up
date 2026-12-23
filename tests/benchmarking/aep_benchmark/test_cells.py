@@ -41,6 +41,8 @@ def test_cells_come_draw_by_draw_over_the_sites() -> None:
     cells = benchmark_cells(Settings(draws={"hot": 2, "kel": 1}))
     draws = list(dict.fromkeys(c.draw_id for c in cells))
     assert draws == ["hot_s00", "kel_s00", "hot_s01"]
+    assert [c.site for c in cells[:4]] == ["hot", "kel", "hot", "kel"]
+    assert len(cells) == 66
 
 
 def test_the_small_size_is_the_main_case_and_its_placebo() -> None:

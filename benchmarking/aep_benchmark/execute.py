@@ -42,6 +42,7 @@ from wind_up.methods.toggle_energy_ratio import ToggleEnergyRatioMethod
 from wind_up.northing_step import northed_records
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from benchmarking.campaigns.rollout import RolloutSite
@@ -148,7 +149,7 @@ def execute_cell(cell: Cell, *, detail_dir: Path, cell_dir: Path, settings: Sett
             entry |= {"status": "failed", "error": result.failures[method.name]}
         else:
             (output,) = result.outputs[method.name]
-            entry |= method_record(output)
+            entry |= method_record(output, energy=record["trial_on_energy"])
         record["methods"][method.name] = entry
         logger.info("%s %s: %s in %.0f s", cell.cell_id, method.name, entry["status"], entry["wall_time_s"])
     return record
@@ -236,6 +237,9 @@ def truths(
     - ``truth_aep_farm``: every turbine carrying the upgrade from the first record, over every record;
     - ``truth_aep_trial``: the same over the trial turbines.
 
+    ``trial_on_energy`` is each trial turbine's original energy over its records with the upgrade on,
+    in kW records.
+
     :param original: the SCADA before the upgrade
     :param synthetic: the SCADA the methods get
     :param names: every turbine in the records
@@ -266,7 +270,12 @@ def truths(
     power = original[columns.active_power]
     speed = original[columns.wind_speed]
     is_trial = turbine.isin(draw.trial)
+    on_energy = {
+        t: float(np.nansum(power[(turbine == t).to_numpy()].to_numpy(dtype=float)[campaign_masks[t]]))
+        for t in draw.trial
+    }
     return {
+        "trial_on_energy": on_energy,
         "truth_campaign": uplift(synthetic, list(draw.trial), campaign_masks),
         "truth_campaign_changed": uplift(synthetic, list(draw.trial), None),
         "truth_aep_farm": uplift(everywhere, names, whole),
@@ -281,17 +290,31 @@ def truths(
 # --- what a method gave ------------------------------------------------------------------------
 
 
-def method_record(output: AnalysisOutput) -> dict[str, Any]:
-    """Return a method's output as record fields; ``status`` is ``no result`` when it gave no finite uplift."""
+def method_record(output: AnalysisOutput, *, energy: Mapping[str, float] | None = None) -> dict[str, Any]:
+    """Return a method's output as record fields; ``status`` is ``no result`` when it gave no finite uplift.
+
+    A method that measured every subject and gave no campaign uplift for them together gets the mean
+    of the subjects' uplifts weighted by ``energy``, with the sigma of independent subjects where each
+    has one; ``campaign_from`` then says ``per_turbine``.
+
+    :param energy: each subject's energy weight
+    """
     estimates = {
         name: _number(getattr(output, name))
         for name in ("campaign_uplift", "campaign_sigma", "aep_uplift", "aep_sigma")
     }
+    campaign_from = "method"
+    if estimates["campaign_uplift"] is None and energy:
+        combined = _combined(output.per_turbine, energy=energy)
+        if combined is not None:
+            estimates["campaign_uplift"], estimates["campaign_sigma"] = combined
+            campaign_from = "per_turbine"
     measured = estimates["campaign_uplift"] is not None or estimates["aep_uplift"] is not None
     plans = output.plans or {}
     return {
         "status": "ok" if measured else "no result",
         **estimates,
+        "campaign_from": campaign_from,
         "per_turbine": _rows(output.per_turbine),
         "per_reference": _rows(output.per_reference, keep=PER_REFERENCE_KEPT),
         "references": {subject: list(plan.power_references) for subject, plan in plans.items()},
@@ -301,6 +324,24 @@ def method_record(output: AnalysisOutput) -> dict[str, Any]:
         },
         "warnings": _warnings(output.warnings),
     }
+
+
+def _combined(per_turbine: pd.DataFrame | None, *, energy: Mapping[str, float]) -> tuple[float, float | None] | None:
+    """Return the energy-weighted campaign uplift of the subjects and its sigma, or None unless all are measured."""
+    if per_turbine is None or "campaign_uplift" not in per_turbine:
+        return None
+    rows = per_turbine[per_turbine["turbine"].isin(list(energy))]
+    if "placebo" in rows:
+        rows = rows[~rows["placebo"].astype(bool)]
+    rows = rows.set_index("turbine")
+    uplifts = pd.to_numeric(rows["campaign_uplift"], errors="coerce")
+    total = sum(energy.values())
+    if set(rows.index) != set(energy) or not np.isfinite(uplifts).all() or total <= 0:
+        return None
+    weights = pd.Series(energy).reindex(rows.index) / total
+    sigmas = pd.to_numeric(rows.get("campaign_sigma", pd.Series(np.nan, index=rows.index)), errors="coerce")
+    sigma = float(np.sqrt(((weights * sigmas) ** 2).sum())) if np.isfinite(sigmas).all() else None
+    return round(float((weights * uplifts).sum()), _ROUND), None if sigma is None else round(sigma, _ROUND)
 
 
 def _number(value: object) -> float | None:
