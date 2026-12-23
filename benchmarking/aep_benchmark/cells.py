@@ -141,15 +141,14 @@ def _draw_cells(site: str, seed_index: int, *, settings: Settings) -> list[Cell]
 
 
 # A cell's wall time on one worker, in seconds, by site and mode: laptop timings of 2026-12-23, rounded up.
-# The binned power curve's test-reference pairs set it, about 30 s each; a toggle compares every
-# turbine of the farm with every other.
+# The binned power curve's test-reference pairs set it, about 30 s each.
 CELL_COST_S: dict[tuple[str, str], float] = {
     ("hot", "prepost"): 2400.0,
-    ("hot", "toggle"): 5400.0,
-    ("pen", "prepost"): 2400.0,
-    ("pen", "toggle"): 7200.0,
+    ("hot", "toggle"): 2400.0,
+    ("pen", "prepost"): 2700.0,
+    ("pen", "toggle"): 2400.0,
     ("kel", "prepost"): 1200.0,
-    ("kel", "toggle"): 1300.0,
+    ("kel", "toggle"): 1200.0,
 }
 # How the draws are shared between the sites: by the turbines each may test.
 SITE_WEIGHT = {"hot": 15, "pen": 14, "kel": 6}

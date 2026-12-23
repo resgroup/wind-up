@@ -591,11 +591,12 @@ def plan_toggle(
     settings: PlanSettings = DEFAULT_PLAN_SETTINGS,
     references_required: bool = True,
 ) -> AnalysisPlan:
-    """Return a toggled turbine's plan over its toggle ``span``: every eligible candidate is a power reference.
+    """Return a toggled turbine's plan over its toggle ``span``; power references as :func:`plan_analysis` chooses them.
 
-    The span is used as given. There is no search, no cut to ``settings.k`` and no pool rule; ``min_side``
-    does not apply. The plan's changeover is the span's start, its ``pre`` none and its ``post`` the
-    turbine's time valid for uplift over the span.
+    The span is used as given: there is no search and ``min_side`` does not apply. The power references
+    are the best-ranked ``settings.k`` eligible candidates and the pool rule is reported. The plan's
+    changeover is the span's start, its ``pre`` none and its ``post`` the turbine's time valid for
+    uplift over the span.
 
     :param layout: every turbine, rotor diameters included
     :param turbine: the toggled turbine
@@ -603,7 +604,7 @@ def plan_toggle(
     :param change_windows: every other turbine's change windows; a candidate with one inside the span is not eligible
     :param valid: timestamps x turbines, True where a record is valid for uplift
     :param candidates: the turbines that may be power references
-    :param settings: the reference share, distance limit and ranking
+    :param settings: how power references are chosen
     :param references_required: raise when no candidate is eligible
     :raises ValueError: when the turbine has no record valid for uplift over the span, or no candidate is
         eligible and ``references_required``
@@ -621,13 +622,19 @@ def plan_toggle(
     if post <= pd.Timedelta(0):
         msg = f"{turbine}: no record is valid for uplift over its toggle {start}..{end}"
         raise ValueError(msg)
-    references = tuple(timeline.usable_eligible(start, end))
+    option = timeline.evaluate(start, end)
+    references = option.references
     if not references and references_required:
         reasons = "; ".join(f"{other}: {timeline.why_not(other, start=start, end=end)}" for other in timeline.ranked)
         msg = f"{turbine}: no candidate is an eligible power reference over its toggle {start}..{end}"
         raise ValueError(f"{msg} ({reasons})" if reasons else msg)
+    reserves = tuple(r for r in timeline.usable_eligible(start, end) if r not in references)
     waking_only = {
-        other: timeline.why_not(other, start=start, end=end)
+        other: (
+            f"reserve: beyond the best-ranked {settings.k}"
+            if other in reserves
+            else timeline.why_not(other, start=start, end=end)
+        )
         for other in timeline.distances_d
         if other not in references
     }
@@ -639,14 +646,14 @@ def plan_toggle(
         pre=pd.Timedelta(0),
         post=post,
         power_references=references,
-        reserves=(),
+        reserves=reserves,
         waking_only=waking_only,
         distances_d=timeline.distances_d,
         forced=(),
         declared=False,
-        pool_rule_met=True,
-        pool_rule_reason="",
-        k=len(references),
+        pool_rule_met=option.pool_met,
+        pool_rule_reason=timeline.pool_reason(start, end),
+        k=settings.k,
         costs=timeline.costs,
         settings=settings,
     )

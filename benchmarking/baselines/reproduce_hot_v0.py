@@ -44,9 +44,9 @@ from wind_up.methods.binned_power_curve import BinnedPowerCurveMethod
 from wind_up.schema import ColumnSchema
 
 TIMEBASE = pd.Timedelta(minutes=10)
-# Plan settings that keep the whole analysis period: 0.x read the period as given.
+# Plan settings that keep the whole analysis period and every declared reference: 0.x read both as given.
 WHOLE_PERIOD = PlanSettings(
-    pre_cap=pd.Timedelta(days=3650), side_cap=pd.Timedelta(days=3650), max_reference_distance_d=100.0
+    pre_cap=pd.Timedelta(days=3650), side_cap=pd.Timedelta(days=3650), max_reference_distance_d=100.0, k=100
 )
 # The mean of the three blade pitch columns, the pitch the reference runs read.
 PITCH_MEAN_COL = "mean_wtc_PitcPosA_B_C"

@@ -360,7 +360,7 @@ the plans as `<analysis name>_plans.csv`.
   modifications, so an earlier change bounds its start and a later change its end.
 - **Toggle.** A subject's span is its toggle phase within `period`. A switch of another
   modification inside it cuts the span to the longest stretch between switches, with a medium
-  warning. Every eligible candidate is a power reference: there is no cut to `k` and no pool rule.
+  warning. The power references are chosen as for prepost: the best-ranked `k` eligible candidates, with the pool rule reported.
   A toggle analysis measures one modification.
 - **Candidates and eligibility.** The candidates are the analysis's turbine references, or every
   other turbine. A candidate is eligible when no modification switches it inside the span, so one
