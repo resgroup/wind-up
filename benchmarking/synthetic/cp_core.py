@@ -66,7 +66,9 @@ def cp_surface(
 
 
 # Defaults for the power-based region-2 fraction, ported from baby-yoda's HoT turbine
-# model (sigmoid midpoint 2000 kW, steepness 1/130, for a 2300 kW rated turbine).
+# model (sigmoid midpoint 2000 kW, steepness 1/130, for a 2300 kW rated turbine). A turbine of
+# another rated power reads the same curves at its power scaled to this rating.
+REFERENCE_RATED_POWER_KW = 2300.0
 REGION2_MIDPOINT_KW = 2000.0
 REGION2_STEEPNESS = 1.0 / 130.0
 
@@ -79,6 +81,7 @@ NEAR_RATED_POWER_FRACTION = 0.995
 def region2_fraction(
     power_kw: npt.ArrayLike,
     *,
+    rated_power_kw: float = REFERENCE_RATED_POWER_KW,
     midpoint_kw: float = REGION2_MIDPOINT_KW,
     steepness: float = REGION2_STEEPNESS,
 ) -> npt.NDArray[np.float64]:
@@ -88,11 +91,13 @@ def region2_fraction(
     rated, so a Cp change applied in region 2 fades out near rated power.
 
     :param power_kw: mean active power (scalar or array)
+    :param rated_power_kw: the turbine's rated power; the midpoint and steepness are those of a
+        :data:`REFERENCE_RATED_POWER_KW` turbine and apply at the same fraction of rated power
     :param midpoint_kw: power at which the underlying logistic is 0.5
     :param steepness: logistic steepness
     :return: region-2 fraction in [0, 1]
     """
-    power_arr = np.asarray(power_kw, dtype=float)
+    power_arr = np.asarray(power_kw, dtype=float) * (REFERENCE_RATED_POWER_KW / rated_power_kw)
     logistic = 1.0 / (1.0 + np.exp(steepness * (power_arr - midpoint_kw)))
     return logistic**2
 
@@ -108,7 +113,8 @@ def power_from_cp_change(
 
     Only the region-2 fraction of the period responds to the Cp change; the remainder
     (near/at the power limit) is unchanged, and the result is clipped so it never exceeds the
-    larger of the limit and the original power. A Cp change is applied only to records
+    larger of the limit and the original power. A record whose Cp ratio is missing keeps its
+    power. A Cp change is applied only to records
     that are *producing and below the pure limit*: non-producing records (zero or negative
     power: idling, self-consumption, curtailment) and records at or above
     ``NEAR_RATED_POWER_FRACTION`` of the limit are left untouched.
@@ -125,12 +131,13 @@ def power_from_cp_change(
     """
     baseline = np.asarray(baseline_power_kw, dtype=float)
     ratio = np.asarray(cp_ratio, dtype=float)
+    ratio = np.where(np.isnan(ratio), 1.0, ratio)
     limit = np.full_like(baseline, rated_power_kw)
     if power_limit_kw is not None:
         given = np.broadcast_to(np.asarray(power_limit_kw, dtype=float), baseline.shape)
         limit = np.where(np.isfinite(given), np.minimum(given, rated_power_kw), rated_power_kw)
     as_if_rated = baseline + (rated_power_kw - limit)
-    fraction = region2_fraction(as_if_rated)
+    fraction = region2_fraction(as_if_rated, rated_power_kw=rated_power_kw)
     new_power = baseline * (1.0 + fraction * (ratio - 1.0))
     clipped = np.minimum(new_power, np.maximum(baseline, limit))
     modifiable = (baseline > 0.0) & (as_if_rated < rated_power_kw * NEAR_RATED_POWER_FRACTION)
@@ -143,9 +150,12 @@ _RPM_VS_POWER_X = [0.0, 200.0, 350.0, 500.0, 750.0, 1000.0, 1250.0, 1500.0, 1750
 _RPM_VS_POWER_Y = [720.0, 755.0, 956.0, 1090.0, 1262.0, 1392.0, 1471.0, 1512.0, 1534.0, 1545.0, 1552.0]
 
 
-def rpm_from_power(power_kw: npt.ArrayLike) -> npt.NDArray[np.float64]:
-    """Look up generator rpm from mean power on the ported operating curve."""
-    return np.interp(np.asarray(power_kw, dtype=float), _RPM_VS_POWER_X, _RPM_VS_POWER_Y)
+def rpm_from_power(
+    power_kw: npt.ArrayLike, *, rated_power_kw: float = REFERENCE_RATED_POWER_KW
+) -> npt.NDArray[np.float64]:
+    """Look up generator rpm from mean power on the ported operating curve, read at the same fraction of rated power."""
+    scaled = np.asarray(power_kw, dtype=float) * (REFERENCE_RATED_POWER_KW / rated_power_kw)
+    return np.interp(scaled, _RPM_VS_POWER_X, _RPM_VS_POWER_Y)
 
 
 def rpm_from_power_change(
@@ -153,6 +163,7 @@ def rpm_from_power_change(
     baseline_rpm: npt.ArrayLike,
     baseline_power_kw: npt.ArrayLike,
     new_power_kw: npt.ArrayLike,
+    rated_power_kw: float = REFERENCE_RATED_POWER_KW,
 ) -> npt.NDArray[np.float64]:
     """Scale baseline rpm by the operating-curve rpm ratio implied by a power change.
 
@@ -163,11 +174,14 @@ def rpm_from_power_change(
     :param baseline_rpm: original generator rpm
     :param baseline_power_kw: original mean active power
     :param new_power_kw: modified mean active power
+    :param rated_power_kw: the turbine's rated power
     :return: modified generator rpm
     """
     baseline_rpm_arr = np.asarray(baseline_rpm, dtype=float)
     new_power = np.asarray(new_power_kw, dtype=float)
-    ratio = rpm_from_power(new_power) / rpm_from_power(baseline_power_kw)
+    ratio = rpm_from_power(new_power, rated_power_kw=rated_power_kw) / rpm_from_power(
+        baseline_power_kw, rated_power_kw=rated_power_kw
+    )
     scaled = baseline_rpm_arr * ratio
     return np.where(new_power > 0.0, scaled, baseline_rpm_arr)
 
@@ -199,4 +213,18 @@ class CpCore:
             baseline_rpm=baseline_rpm,
             baseline_power_kw=baseline_power_kw,
             new_power_kw=new_power_kw,
+            rated_power_kw=self.rated_power_kw,
         )
+
+
+def power_minimum_after(
+    minimum_kw: npt.NDArray[np.float64],
+    *,
+    baseline_power_kw: npt.NDArray[np.float64],
+    new_power_kw: npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
+    """Move each record's power minimum with its mean power; a minimum that is not positive is kept."""
+    ratio = np.divide(
+        new_power_kw, baseline_power_kw, out=np.ones_like(baseline_power_kw), where=baseline_power_kw != 0
+    )
+    return np.where(minimum_kw > 0, minimum_kw * ratio, minimum_kw)

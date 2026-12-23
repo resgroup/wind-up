@@ -20,7 +20,12 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
-from benchmarking.synthetic.cp_core import power_from_cp_change, region2_fraction, rpm_from_power_change
+from benchmarking.synthetic.cp_core import (
+    power_from_cp_change,
+    power_minimum_after,
+    region2_fraction,
+    rpm_from_power_change,
+)
 from benchmarking.synthetic.geometry import WakePair, derive_wake_steering_pairs, wrap180
 from benchmarking.synthetic.solar import diurnal_factor
 from benchmarking.synthetic.sources.hill_of_towie import HOT_COLUMNS, HOT_LAT, HOT_LON
@@ -574,7 +579,7 @@ def apply_rated_change(
     """
     if new_rated_kw <= old_rated_kw:
         return np.minimum(power_kw, new_rated_kw)
-    region3_fraction = 1.0 - region2_fraction(original_power_kw)
+    region3_fraction = 1.0 - region2_fraction(original_power_kw, rated_power_kw=old_rated_kw)
     ratio = new_rated_kw / old_rated_kw
     lifted = power_kw * (1.0 + region3_fraction * (ratio - 1.0))
     return np.minimum(lifted, new_rated_kw)
@@ -614,7 +619,7 @@ def apply_upgrades(
 
     Cp ratios from all upgrades multiply together and are applied to the original power
     through the Cp core (region-2 weighted, clipped at rated or the record's setpoint, see
-    :func:`power_limit`); rpm tracks the resulting
+    :func:`power_limit`); rpm and the power minimum track the resulting
     power change and the nacelle wind speed is scaled by the combined ws factor. The
     input ``rows`` is not mutated.
 
@@ -657,9 +662,20 @@ def apply_upgrades(
             old_rated_kw=cp.rated_power_kw,
             new_rated_kw=new_rated_power_kw,
         )
-    new_rpm = rpm_from_power_change(baseline_rpm=baseline_rpm, baseline_power_kw=baseline_power, new_power_kw=new_power)
+    new_rpm = rpm_from_power_change(
+        baseline_rpm=baseline_rpm,
+        baseline_power_kw=baseline_power,
+        new_power_kw=new_power,
+        rated_power_kw=cp.rated_power_kw,
+    )
 
     out[columns.active_power] = new_power
+    if columns.active_power_min is not None and columns.active_power_min in rows.columns:
+        out[columns.active_power_min] = power_minimum_after(
+            rows[columns.active_power_min].to_numpy(dtype=float),
+            baseline_power_kw=baseline_power,
+            new_power_kw=new_power,
+        )
     out[columns.gen_rpm] = new_rpm
     out[columns.wind_speed] = baseline_ws * ws_factor
     if columns.nacelle_position is not None and np.any(nacelle_delta != 0.0):

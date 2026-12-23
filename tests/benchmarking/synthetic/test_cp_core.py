@@ -10,6 +10,7 @@ from benchmarking.synthetic.cp_core import (
     CpCore,
     cp_surface,
     power_from_cp_change,
+    power_minimum_after,
     region2_fraction,
     rpm_from_power,
     rpm_from_power_change,
@@ -184,3 +185,39 @@ def test_an_unknown_or_above_rated_power_limit_is_rated() -> None:
         assert power_from_cp_change(power, cp_ratio=1.10, rated_power_kw=2300.0, power_limit_kw=limit) == (
             pytest.approx(plain)
         )
+
+
+@pytest.mark.parametrize("rated", [2050.0, 3450.0])
+def test_a_turbine_of_another_rating_fades_at_the_same_fraction_of_rated_power(rated: float) -> None:
+    fractions = np.array([0.3, 0.7, 2000.0 / 2300.0, 0.95])
+    np.testing.assert_allclose(
+        region2_fraction(fractions * rated, rated_power_kw=rated), region2_fraction(fractions * 2300.0)
+    )
+    relative_gain = power_from_cp_change(fractions * rated, cp_ratio=1.05, rated_power_kw=rated) / (fractions * rated)
+    reference_gain = power_from_cp_change(fractions * 2300.0, cp_ratio=1.05, rated_power_kw=2300.0) / (
+        fractions * 2300.0
+    )
+    np.testing.assert_allclose(relative_gain, reference_gain)
+
+
+def test_rpm_tracks_power_at_the_same_fraction_of_rated_power() -> None:
+    other = rpm_from_power_change(
+        baseline_rpm=1400.0, baseline_power_kw=0.5 * 2050.0, new_power_kw=0.55 * 2050.0, rated_power_kw=2050.0
+    )
+    reference = rpm_from_power_change(baseline_rpm=1400.0, baseline_power_kw=0.5 * 2300.0, new_power_kw=0.55 * 2300.0)
+    assert float(other) == pytest.approx(float(reference))
+
+
+def test_a_record_with_a_missing_cp_ratio_keeps_its_power() -> None:
+    new = power_from_cp_change([1000.0, 1000.0], cp_ratio=[np.nan, 1.1], rated_power_kw=2300.0)
+    assert new[0] == 1000.0
+    assert new[1] > 1000.0
+
+
+def test_the_power_minimum_moves_with_the_mean_unless_it_is_not_positive() -> None:
+    minimum = power_minimum_after(
+        np.array([800.0, -5.0, 0.0, 100.0]),
+        baseline_power_kw=np.array([1000.0, 1000.0, 1000.0, 0.0]),
+        new_power_kw=np.array([1100.0, 1100.0, 1100.0, 0.0]),
+    )
+    np.testing.assert_allclose(minimum, [880.0, -5.0, 0.0, 100.0])
