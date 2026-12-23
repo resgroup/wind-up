@@ -186,6 +186,19 @@ def _drop_comparison_exclusions(ref_df: pd.DataFrame, *, excluded: pd.DatetimeIn
     return ref_df
 
 
+def _drop_toggled_detrend_rows(detrend_df: pd.DataFrame) -> pd.DataFrame:
+    """Return the detrend rows before the first toggle on, and the toggle off rows from it.
+
+    Rows that never see a toggle on are all kept.
+    """
+    toggle_on = detrend_df["test_toggle_on"].fillna(value=False).astype(bool)
+    if not toggle_on.any():
+        return detrend_df
+    first_toggle_on = detrend_df.index[toggle_on].min()
+    toggle_off = detrend_df["test_toggle_off"].fillna(value=False).astype(bool)
+    return detrend_df[(detrend_df.index < first_toggle_on) | toggle_off]
+
+
 def _keep_only_ref_toggle_off(*, cfg: WindUpConfig, test_name: str, ref_name: str) -> bool:
     """Whether a reference turbine's toggle_on rows must be dropped before it is used as a reference.
 
@@ -636,15 +649,11 @@ def _calc_test_ref_results(
     detrend_df = test_df.merge(ref_df, how="left", left_index=True, right_index=True)
     detrend_df = detrend_df[cfg.detrend_first_dt_utc_start : cfg.detrend_last_dt_utc_start]  # type: ignore[misc]
     if "test_toggle_on" in detrend_df.columns:
-        # find the first time where "test_toggle_on" is true
-        first_toggle_on = detrend_df[detrend_df["test_toggle_on"].fillna(value=False)].index.min()
         rows_before = len(detrend_df)
-        detrend_df = detrend_df[
-            (detrend_df.index < first_toggle_on) | (detrend_df["test_toggle_off"].fillna(value=False))
-        ]
+        detrend_df = _drop_toggled_detrend_rows(detrend_df)
         rows_after = len(detrend_df)
         logger.info(
-            f"removed {rows_before - rows_after} [{100 * (rows_before - rows_after) / rows_before:.1f}%] "
+            f"removed {rows_before - rows_after} [{100 * (rows_before - rows_after) / max(rows_before, 1):.1f}%] "
             f"rows from detrend_df where test_toggle_off was not True after the first toggle on time",
         )
     detrend_df = add_waking_scen_from_wf_waking_state(
